@@ -353,6 +353,12 @@ namespace ghostlock::attack {
             "MODE_TEXT=$(cat \"$MODE_FILE\" 2>/dev/null)\n"
             "NO_INSTR=0\n"
             "case \"$MODE_TEXT\" in *noinstrument*) NO_INSTR=1 ;; esac\n"
+            /* A signal in the root phase is the 2026-11-28 shape: the shell dies
+             * inside the fixup loop, the failure branch never runs, and the
+             * device is left permissive. Log the signal and run the cleanup the
+             * failure branch uses; finish_run may not be defined on a very early
+             * signal, so fall back to the core's restore_enforce. */
+            "trap 'echo \"[!] root script interrupted by a signal\" >>\"$LOG\"; if command -v finish_run >/dev/null 2>&1; then finish_run interrupted; else restore_enforce interrupted; fi; exit 1' TERM HUP INT\n"
             "echo \"[*] root script start uid=$(id -u) euid=$(id -u)\" >\"$LOG\"\n"
             "chmod 644 \"$LOG\" 2>/dev/null\n"
             "echo \"[*] seccomp=$(grep Seccomp /proc/self/status 2>/dev/null | tr '\\n' ' ')\" >>\"$LOG\"\n"
@@ -694,8 +700,10 @@ namespace ghostlock::attack {
             "    echo '[!] load_policy returned success without updating SELinux status' >>\"$LOG\"\n"
             "    FIXUP_RC=1\n"
             "  fi\n"
+            "  echo \"[*] fixup: attempt $i end rc=$FIXUP_RC\" >>\"$LOG\"\n"
             "  sleep 2\n"
             "done\n"
+            "echo \"[*] fixup loop done rc=$FIXUP_RC\" >>\"$LOG\"\n"
             /* Test hook: dirtyfrag.mode "failfixup" forces the failure branch so
              * the failure-exit enforcing restore and the stage's DFRC verdict
              * can be exercised on a device whose late-load would succeed. */
@@ -733,7 +741,7 @@ namespace ghostlock::attack {
             "  fi\n"
             "  if [ \"$HANDOFF_RC\" -ne 0 ]; then exit 1; fi\n"
             "else\n"
-            "  echo '[!] fixup failed; restoring enforcing' >>\"$LOG\"\n"
+            "  handoff_say '[!] SELinux fixup failed; restoring enforcing'\n"
             "  dump_debug\n"
             "  DUMP_DONE=1\n"
             "  finish_run fixup-failed\n"

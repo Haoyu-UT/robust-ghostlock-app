@@ -32,7 +32,13 @@ internal object RunSafety {
      */
     fun policyFixFailed(log: String): Boolean =
         log.contains("policy fixup rc=1") ||
-            log.contains("cat: /sys/fs/selinux/policy: Invalid argument")
+            log.contains("cat: /sys/fs/selinux/policy: Invalid argument") ||
+            /* The load itself failed (the 2026-11-28 shape: an order-4
+             * allocation failure inside policydb_read, four attempts, then the
+             * shell died before writing its own rc line). */
+            log.contains("security_load_policy") ||
+            log.contains("SELinux: failed to load policy") ||
+            log.contains("SELinux fixup failed")
 
     /**
      * True when the device was left with the policy-capability bytes changed:

@@ -36,6 +36,28 @@ class RunSafetyTest {
     }
 
     @Test
+    fun orderFourLoadFailurePromptsWhenTheShellDiesBeforeRc() {
+        /* The 2026-11-28 shape: four load_policy attempts fail inside
+         * policydb_read (an order-4 allocation in a fragmented buddy), the shell
+         * stops before writing its own rc line, and the old verdict still said
+         * "KernelSU ready" because a manager from an earlier run was loaded. */
+        val log = pageFreeW1 +
+            "\n[ksu] [*] fixup: attempt 4\n" +
+            "[ksu] load_policy: security_load_policy /data/user/0/com.sesame.app/files/runs/x/ghostlock-selinux.policy: Out of memory\n" +
+            "[ksu] SELinux: failed to load policy\n" +
+            "[-] enforce=0 (still permissive)\n"
+        assertTrue(RunSafety.needsRebootPrompt(log, 0))
+    }
+
+    @Test
+    fun theScriptFailureLinePromptsWhenTheExitCodeIsZero() {
+        val log = pageFreeW1 +
+            "\n[ksu] [!] SELinux fixup failed; restoring enforcing\n" +
+            "[ksu] [*] policy fixup rc=1\n"
+        assertTrue(RunSafety.needsRebootPrompt(log, 0))
+    }
+
+    @Test
     fun unreadablePolicyDumpPromptsWhenTheRcLineIsLost() {
         /* The warm device run: the ten read errors are in the app log, but
          * the script's rc=1 line is written after the native exits. */
