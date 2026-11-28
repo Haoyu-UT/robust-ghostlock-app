@@ -369,11 +369,18 @@ handoff_run() {
 ${TARGETS}
 HANDOFF_TARGETS
   handoff_before_restore
-  restore_enforce handoff
+  # The result line is printed before enforcing returns.  A root script that
+  # carries the timer's fake-cred SID is checked as u:r:kernel:s0, which may
+  # not write the log's file type; once restore_enforce flips the state, every
+  # later stdout write from that script is denied.  The caller that owns a
+  # writable domain reports the final enforce state instead.
   if [ -n "$hr_target" ]; then
-    handoff_say "HANDOFF-SUMMARY handoff=ok target=$hr_target idx=$hr_idx enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
-    return 0
+    handoff_say "HANDOFF-SUMMARY handoff=ok target=$hr_target idx=$hr_idx"
+    hr_out=0
+  else
+    handoff_say "HANDOFF-SUMMARY handoff=manager-not-ready targets=$hr_attempted"
+    hr_out=1
   fi
-  handoff_say "HANDOFF-SUMMARY handoff=manager-not-ready targets=$hr_attempted enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
-  return 1
+  restore_enforce handoff
+  return "$hr_out"
 }

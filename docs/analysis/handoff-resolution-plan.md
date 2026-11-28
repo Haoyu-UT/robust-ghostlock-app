@@ -782,3 +782,33 @@ and no probe verdict depends on a vendor kill.
 - A one-off agreement measurement: on each rig, the static list equals `boot-info supported-kmis`
   and the static parse equals `boot-info current-kmi`, recorded in the session evidence.
 - The guard property: the whole preflight path contains no `exec`.
+
+## 9. Amendment 2026-11-29: the result lines and the timer's SELinux domain
+
+The timer's fake stage points `task->cred` at a page whose SELinux blob carries
+`SELINUX_SID_KERNEL`, so from that point the child and everything it execs are *checked* as
+`u:r:kernel:s0` (the `/proc/<pid>/attr/current` string can still read `shell`: that is the task
+blob's SID; permission checks use the cred's). Once the enforcing restore runs, every later
+stdout write from that script is denied, and `logf` ignores write errors — so on a *successful*
+run the stage's own tail (`ENFORCE-RESTORE`, `HANDOFF-SUMMARY`, `[fake] worker exit`) vanished
+silently. Measured on the CN 13T (6.6.66, KSU late-load) and on the diting (5.10.236, KSU already
+loaded, no late-load): the flip is the script's own `restore_enforce` write, not the late-load, so
+the loss is a route property on any policy that withholds `kernel` write on the log's file type.
+The pre-flip lines (`sgpatch …`, `[+] KernelSU module loaded`, `handoff-attempt/target`) survive.
+
+The change: `HANDOFF-SUMMARY` (both `ok` and `manager-not-ready`) is printed **before**
+`restore_enforce`, so it survives; its `enforce=` field is dropped (it could only show the
+pre-restore value; every consumer matches the `HANDOFF-SUMMARY handoff=…` prefix, and the host
+handoff tests pass unchanged). `ENFORCE-RESTORE` cannot move (it reports the post-write state and
+the DirtyFrag verdict parses its `wrote=`), so the timer's parent — shell domain, never denied —
+reports what the stage could not:
+
+- `[+] stage: worker exited with code N` / `worker killed by signal N`, plus whether the stage's
+  post-restore output `was denied by SELinux` — carried in the child's exit code, which no LSM
+  check can deny;
+- `[+] stage tail: enforce=<n>` — the authoritative post-restore SELinux state.
+
+For report readers: **a timer success log ends at `handoff-target=…`; that is expected.** The
+stage's own post-restore lines are denied by design on this path; `stage tail: enforce=` and the
+decoded `stage:` line carry their content. Do not read the missing `ENFORCE-RESTORE` as a
+left-permissive run.
