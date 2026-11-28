@@ -2,7 +2,7 @@
 
 Status: **part 1 implemented and device-gated** (2026-11-19, the AArch32 helper); **part 2
 proposed, not implemented** (2026-11-28, the native 64-bit race) — L-level, attack-path, needs
-operator approval before code.
+operator approval before code; **part 3 proposed** (2026-11-28, one shared pin core).
 
 **Why, shared.** The vendor's WALT `core_ctl` keeps only `min_cpus` of a cluster in
 `cpu_active_mask` and rotates which. A pin to a paused CPU returns `EINVAL` (the reachable one is
@@ -116,6 +116,55 @@ fallback (pre-registered: zero failed pins, every run completes); the held serie
 that the change is inert when nothing is paused. The duchamp/CPH2723 runs are the zero-refusal
 regression (they must show the same completion rate and no new pin lines).
 
+## Part 3 — one shared pin core (proposal)
+
+Three independent implementations of the same rules exist today:
+
+| path | picker | verified pin | pin-time fallback | mid-run check |
+|---|---|---|---|---|
+| native race (`threads.cpp`) | one probe per run | yes | **no** | **no** |
+| compat helper (`carrier_engine.cpp`) | inherits the native pair | yes | yes, probe-all + exclude, 4 attempts | yes, before each walk |
+| timer (`timer.c`) | own `derive_cpus` (probe-all over the mask, freq-ranked layout) | yes (`pin_cpu`) | yes (`pin_away`/`pin_role` over the verified set) | **no** |
+| spray / main (`pin_to_core`) | the native pair | logs only | no | no |
+
+**The core.** A header-only C file `src/core/support/cpu_pin.h` (dependency-free:
+`<errno.h>`, `<sched.h>`, `<string.h>`, `<stdio.h>`), so the C timer and the C++ native share
+one implementation with no C++ linkage:
+
+- `cpu_pin_exact(cpu)` — single-CPU set, exact readback;
+- `cpu_pin_probe_all(out, cap)` — every CPU `0..CPU_SETSIZE-1`, save/restore, exact (never the
+  calling thread's mask);
+- `cpu_pin_max_khz(cpu)` — `cpuinfo_max_freq`, `scaling_max_freq` fallback;
+- `cpu_pin_pick_ranked(cpus, n, khz, exclude)` — pure, host-testable;
+- `cpu_pin_resolve(preferred, exclude, attempts)` — the preferred CPU, then the best ranked
+  verified CPU that is not `exclude`, fail-closed;
+- `cpu_pin_check(cpu)` — `sched_getcpu() == cpu`, for the mid-run guard.
+
+`cpu_affinity.hpp` becomes a thin C++ wrapper over it (same typed API, so its callers and host
+tests are unchanged).
+
+**Policy stays with the caller** — the part that genuinely differs:
+
+| caller | universe | role policy | failure |
+|---|---|---|---|
+| race | probe-all | two distinct roles; waiter first, consumer excludes the waiter's effective CPU | fail-closed |
+| helper | probe-all | same | fail-closed |
+| timer | probe-all at startup | the verified set + layout (victim/log/lockers/spray), `cpu <n>`, trace coupling | fail-closed |
+| spray / main | the pair | none | log-only |
+
+**The mid-run guard has no syscall in the window.** The race's guard belongs in the consumer's
+**idle** loop (before the release), not between the stamp and the walk: `sched_getcpu()` there is
+a vDSO read on arm64 and a re-pin happens only on a mismatch, so the 2026-11-28 rule holds. The
+helper's per-walk check stays as gated; its mismatch path refuses the call.
+
+**Sequencing (separate commits; only step 2 changes behavior).**
+
+1. The core + a host test (ranking, mask formatting, exclude/resolve logic).
+2. The native race onto it — this is the part 2 behavior change (fallback + idle guard).
+3. The compat helper onto it — behavior-identical; the 2026-11-19 gate is the check.
+4. The timer onto it — behavior-identical refactor of `derive_cpus`/`pin_cpu`; the layout,
+   `cpu <n>` override and trace coupling stay. One timer run is the gate.
+
 ## Open
 
 - (a) **Resolved 2026-11-28:** the picker's `available_candidates()` now probes with
@@ -129,3 +178,6 @@ regression (they must show the same completion rate and no new pin lines).
   rate the ladder cannot absorb" — is arguably met by the 2026-11-28 W1p preliminary runs (three
   consecutive pin deaths) and arguably not by the unheld 6.1/6.6 rigs (zero refusals). Decide
   whether to implement part 2 now or record the trigger as device-specific.
+- (d) The timer has no mid-run CPU check. Keep its part-3 migration behavior-identical first; add
+  the guard only if the A/B shows the class there (its roles pin at thread/role start and the
+  main thread re-pins at several points, so the exposure is narrower than the race's).
