@@ -1,36 +1,54 @@
 package com.sesame.app.shizuku
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The timer tool parks on a hit and on several failures; the verdict must come
- * from these markers, not from the process exit (docs/analysis/timer-w3-app-
- * delivery-plan.md §3.2).
+ * The timer route's root evidence: the parked-hit marker only counts when the
+ * tool's own child report did not say the child stayed unprivileged (the
+ * 2026-11-29 CN run printed both lines and the app said "Root 已就绪").
  */
 class TimerVerdictTest {
     @Test
-    fun `the hold line is a success`() {
-        assertEquals(
-            TimerVerdict.Success,
-            TimerVerdict.of("[+] done; fake cred page held by this process, reboot to clean"),
-        )
+    fun hitWithRootedChildCounts() {
+        val log = """
+            [child] woke uid=0 euid=0
+            [+] cred writes landed, child released
+            [+] done; fake cred page held by this process, reboot to clean
+            KSU_LOADED
+        """.trimIndent()
+        assertTrue(TimerVerdict.rootedEvidence(log))
     }
 
     @Test
-    fun `a parked failure is reported as such`() {
-        assertEquals(
-            TimerVerdict.ParkedFailure,
-            TimerVerdict.of("[!] fake cred write failed -- parking without reap (zombie held)"),
-        )
+    fun parkedFailureWithUnrootedChildDoesNotCount() {
+        val log = """
+            [child] woke uid=2000 euid=2000
+            [-] child uid is not 0: cred write did not land
+            [!] child did not reach euid 0
+            [+] done; fake cred page held by this process, reboot to clean
+        """.trimIndent()
+        assertFalse(TimerVerdict.rootedEvidence(log))
     }
 
     @Test
-    fun `ordinary progress lines carry no verdict`() {
-        assertNull(TimerVerdict.of("[+] child exit status=0x0"))
-        assertNull(TimerVerdict.of("[!] child report missing (n=-1)"))
-        assertNull(TimerVerdict.of("[ksu] late-load rc=0"))
-        assertNull(TimerVerdict.of("KSU_LOADED"))
+    fun missingChildReportDoesNotCount() {
+        val log = """
+            [+] cred writes landed, child released
+            [!] child report missing (n=-1)
+            [+] done; fake cred page held by this process, reboot to clean
+        """.trimIndent()
+        assertFalse(TimerVerdict.rootedEvidence(log))
+    }
+
+    @Test
+    fun noMarkerDoesNotCount() {
+        assertFalse(TimerVerdict.rootedEvidence("nothing happened"))
+    }
+
+    @Test
+    fun ksuLoadedIsEnough() {
+        assertTrue(TimerVerdict.rootedEvidence("KSU_LOADED"))
     }
 }

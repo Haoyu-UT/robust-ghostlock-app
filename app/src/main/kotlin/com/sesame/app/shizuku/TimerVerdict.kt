@@ -22,6 +22,20 @@ internal object TimerVerdict {
     /** The run never reached the tool (Shizuku not ready or the UserService failed). */
     const val NotStarted = -2
 
+    /**
+     * The timer route's own "root was delivered" evidence for the run status.
+     * The parked-hit line is printed by a parked tool, but a failed child also
+     * parks — its own "child did not reach euid 0" (or a missing child report)
+     * must veto the marker (2026-11-29: the CN run showed "Root 已就绪" with
+     * the child still uid 2000).
+     */
+    fun rootedEvidence(log: String): Boolean {
+        val marker = log.contains("KSU_LOADED") || log.contains("fake cred page held")
+        val childFailed = log.contains("child did not reach euid 0") ||
+            log.contains("child report missing")
+        return marker && !childFailed
+    }
+
     fun of(line: String): Int? = when {
         line.contains("[+] done; fake cred page held") -> Success
         line.contains("[!] ") && line.contains("parking without reap") -> ParkedFailure

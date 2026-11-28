@@ -1785,10 +1785,9 @@ class GhostlockViewModel(
                 text.contains("root manager ready") ||
                 text.contains("HANDOFF-SUMMARY handoff=ok") ||
                 text.contains("RESULT=OK") ||
-                /* The timer route's own success markers: the module loaded and
-                 * the tool parked holding the fake cred page. */
-                text.contains("KSU_LOADED") ||
-                text.contains("fake cred page held")
+                /* The timer route's own success markers, vetoed by its own
+                 * child failure lines (see TimerVerdict.rootedEvidence). */
+                com.sesame.app.shizuku.TimerVerdict.rootedEvidence(text)
             )
         val message = application.getString(
             when {
