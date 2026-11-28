@@ -617,12 +617,18 @@ approval before code):
    `oplus_root_killed`; lab control only — `rmmod sgpatch` restores the kill, never a user-device
    procedure.
 
-**Not in this plan:** the SELinux policy fixup's remaining items — making it non-fatal and the
-false `KernelSU ready`/`enforce=0` verdict. (Its memory side is now partly handled: the fixup logs
-`/proc/meminfo` + `/proc/buddyinfo` and runs `sync; echo 3 > drop_caches; echo 1 > compact_memory`
-before each `load_policy`, measured 2026-11-29 — the route leaves availability flat while the
-failure tracks zero order-4 blocks, and prep raised the supply 3–5× on a healthy phone. Record:
-[`external/port/fixup-memory-2026-11-29/`](../../../../external/port/fixup-memory-2026-11-29/README.md).)
+**The SELinux policy fixup — decided fatal (2026-11-29).** A device whose cached policy state
+could not be repaired is not usable, so the run fails rather than continuing; what changed is that
+the failure is now reachable and honest: the root script traps TERM/HUP/INT and restores enforcing
+on the failure path with a readback, the fixup loop logs its exits, and the handoff frontend fails
+the stage when a manager is visible but SELinux was not restored (never "KernelSU ready" from the
+early line), which drives the app's reboot prompt. Device check (diting, forced failure): restore
+before=0 wrote=1, stage FAIL enforce=1, store failed, prompt posted. Its memory side is also
+instrumented: the fixup logs `/proc/meminfo` + `/proc/buddyinfo` and runs
+`sync; echo 3 > drop_caches; echo 1 > compact_memory` before each `load_policy` — measured
+2026-11-29, the route leaves availability flat while the failure tracks zero order-4 blocks, and
+prep raised the supply 3–5×. Record:
+[`external/port/fixup-memory-2026-11-29/`](../../../../external/port/fixup-memory-2026-11-29/README.md).
 The `oplus_sepolicy_reload` type-13 audit is report-only (§16) and is not in either patch scope.
 
 Status: **implemented 2026-11-29** (build 974, working tree) — slices 1–4 and 6, for the W1,
