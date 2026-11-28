@@ -104,6 +104,19 @@ namespace ghostlock::config {
          * there is no switch module to unload. */
         std::string module_ko;
 
+        /* GHOSTLOCK_SGPATCH_DIR: the directory the app staged the per-KMI
+         * SecureGuard patch modules into (`assets/modules/sgpatch-<kmi>.ko`
+         * copied out of the APK). The root script gates on guard presence and
+         * boot state, picks the file by KMI, insmods it, and records the
+         * readback; every failure is logged and the run continues. Empty keeps
+         * the block a no-op (a build without the assets). */
+        std::string sgpatch_dir;
+
+        /* GHOSTLOCK_SGPATCH_FORCE: lab override for the gate's armed check
+         * (plan §18) — an armed copy of the guard on an unlocked unit. Set by
+         * the app only when its `sgpatch.force` marker file exists. */
+        bool sgpatch_force = false;
+
         RuntimeConfig() noexcept = default;
 
         /* Capture the process environment exactly once. */

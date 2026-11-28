@@ -13,6 +13,7 @@ import com.sesame.app.data.DropboxKmsg
 import com.sesame.app.data.HandoffWire
 import com.sesame.app.data.KsudPayload
 import com.sesame.app.data.MagiskStage
+import com.sesame.app.data.SgpatchAssets
 import com.sesame.app.domain.model.HandoffTarget
 import com.sesame.app.domain.model.RootManager
 import java.io.File
@@ -111,6 +112,15 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
                         environment()["TMPDIR"] = workDir.absolutePath
                         environment()["HOME"] = workDir.absolutePath
                         environment()["GHOSTLOCK_KSU_LOG"] = ksuLog.absolutePath
+                        /* The per-KMI SecureGuard patch modules, staged where
+                         * this shell-uid process can read them (the root
+                         * script's gate picks by KMI; plan §17). */
+                        SgpatchAssets.stage(context, File(workDir, "sgpatch"))?.let {
+                            environment()[SgpatchAssets.ENV_DIR] = it.absolutePath
+                            if (SgpatchAssets.forceMarkerExists(context)) {
+                                environment()[SgpatchAssets.ENV_FORCE] = "1"
+                            }
+                        }
                         environment()[HandoffWire.EnvTargets] = HandoffWire.encodeTargets(staged)
                         /* Computed by the app (this service cannot read the
                          * package's install time); see InstallClock. */
@@ -326,6 +336,15 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
             .apply {
                 environment()["HOME"] = workDir.absolutePath
                 environment()["TMPDIR"] = workDir.absolutePath
+                /* The timer's own handoff core calls sgpatch_load; stage the
+                 * per-KMI patches where this shell-uid process can read them
+                 * (plan §17). Absent assets leave the variable unset. */
+                SgpatchAssets.stage(context, File(workDir, "sgpatch"))?.let {
+                    environment()[SgpatchAssets.ENV_DIR] = it.absolutePath
+                    if (SgpatchAssets.forceMarkerExists(context)) {
+                        environment()[SgpatchAssets.ENV_FORCE] = "1"
+                    }
+                }
             }
             .start()
         val verdict = AtomicInteger(Int.MIN_VALUE)

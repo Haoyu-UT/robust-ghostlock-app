@@ -128,6 +128,14 @@ static void runtime_config_init_paths(config::RuntimeConfig *config) {
     if (module_ko) {
         config->module_ko = module_ko;
     }
+    const char *sgpatch_dir = getenv("GHOSTLOCK_SGPATCH_DIR");
+    if (sgpatch_dir) {
+        config->sgpatch_dir = sgpatch_dir;
+    }
+    const char *sgpatch_force = getenv("GHOSTLOCK_SGPATCH_FORCE");
+    if (sgpatch_force) {
+        config->sgpatch_force = sgpatch_force[0] == '1';
+    }
 }
 
 /* Capture all process environment and CPU/path choices exactly once. Input:
@@ -146,6 +154,8 @@ int32_t ghostlock::config::RuntimeConfig::init() {
     handoff_targets.clear();
     module_path.clear();
     module_ko.clear();
+    sgpatch_dir.clear();
+    sgpatch_force = false;
 
     runtime_config_init_cpus(this);
     runtime_config_init_paths(this);

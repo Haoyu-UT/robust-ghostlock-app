@@ -1744,6 +1744,20 @@ static void write_handoff_sidecar(const char *script)
     for (int i = 0; i < count; i++)
         fprintf(out, "%s\n", lines[i]);
     fprintf(out, "'\n");
+    /* The SecureGuard patch directory the service staged (plan §17): the core's
+     * sgpatch_load reads it; an unset or quote-bearing value is written empty,
+     * where the core logs `staged=none` and continues. */
+    {
+        const char *sgpatch_dir = getenv("GHOSTLOCK_SGPATCH_DIR");
+
+        if (sgpatch_dir && sgpatch_dir[0] && !strchr(sgpatch_dir, '\''))
+            fprintf(out, "SGPATCH_DIR='%s'\n", sgpatch_dir);
+        else
+            fprintf(out, "SGPATCH_DIR=''\n");
+        /* Lab override for the gate's armed check (plan §18). */
+        fprintf(out, "SGPATCH_FORCE='%d'\n",
+                getenv("GHOSTLOCK_SGPATCH_FORCE") ? 1 : 0);
+    }
     fclose(out);
     (void)chmod(path, 0644);
 }

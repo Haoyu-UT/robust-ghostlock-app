@@ -4,6 +4,12 @@ Status: first unit built for the OnePlus 13s (`6.6.66-android15-8-g29d86c5fc9dd-
 the on-device attempt was interrupted by the rig's own instability — see §6. Scope here is the
 **6.6 line's exec block**; the plan for the other lines is PORT-PLAN item 2.
 
+**Integration status (2026-11-29, from the 2026-11-28 Neo7 report): the tool is built and benched,
+but the app does not build, ship, stage or load it.** The loading gate in §15 is a specification,
+not code; every run in that report therefore ran the guard unpatched, and the reporter's `su` was
+killed at the credential ioctl exactly as §14 predicts for an unpatched device. §17 is the
+integration plan and the evidence for the gap.
+
 ## 1. What is patched
 
 The new-generation guard (`oplus_secure_guard_new`, loaded on the OnePlus from
@@ -516,11 +522,12 @@ script, before the handoff's first sensitive exec, decides:
    closed, never load a mismatched module.
 4. **Load and verify** — stage the asset into `filesDir`, `insmod` it from the root script, and
    check the sgpatch dmesg readback (`N handler(s) patched`: 2 on 5.10/6.1, 3 on 6.6). A failed or
-   short load ⇒ fail closed (the handoff's non-exempt `/data` exec would be blocked).
+   short load is **logged and the run continues** (operator decision 2026-11-29, §17 slice 5); it
+   is not fatal, and the outcome is recorded for diagnosis.
 
 The app's preflight can surface the same decision (guard present/armed, KMI, selected asset); the
 root script is the enforcement point because `/proc/modules` and the boot properties are reliable
-there.
+there. **Nothing above is implemented in the product as of 2026-11-29** — see §17.
 
 ## 16. Phone end-to-end (2026-11-28)
 
@@ -533,3 +540,166 @@ Enforcing); the only guard event during it was a **type-13** sepolicy-reload aud
 (`current_name@@load_policy`) from the DirtyFrag policy load, recorded by the daemon with no
 action. Cleanup reloaded the retail module (`detected unlocked, init do noting`). Record:
 `external/port/secureguard-phone-e2e-2026-11-28/`.
+
+## 17. App integration — not wired yet (2026-11-29)
+
+**The gap.** The tool, its A/Bs and the §15 loading gate exist; the product does not use any of
+them. Concretely, in the tree at `1c1e5377`:
+
+- `app/src/main/assets/modules/` holds only `5.4-line.ko` (the DirtyFrag switch module);
+  `grep -rn sgpatch src/` is empty, and no `sgpatch*.ko` exists on disk outside a `build.sh` run.
+- The only module plumbing the app has is the DirtyFrag module pipeline's:
+  `BundledModule.stage(...)` → `moduleFile` → `GHOSTLOCK_MODULE_KO` → `MODULE_KO`
+  (`AndroidGhostlockRepository.kt:1443`/`:1754`, `ops.cpp:304`), loaded by the prologue's
+  `if [ -n "$MODULE_PATH" ]` insmod (`ops.cpp:631`). It is profile-spec-driven and unrelated to
+  the guard.
+- The app's preflight knows nothing about a guard: `verifiedbootstate`, `oplus_secure_guard*` and
+  the module dirs appear nowhere in `src/`.
+
+**Evidence it matters (2026-11-28 Neo7 report, `ghostlock-report-20261128-230203.zip`; runs
+`20261125-022240` … `20261128-225911`, to be filed under
+`external/github_error_reports/6.1.134-android14-11-o-gd252f36df142/`):**
+
+- The 11-28 boot (run `20261128-225911`, build 970 = `r11-217-g2179fc00`, which **contains** Scope
+  B, `b1aa8138`) logs six `oplus_root_killed` at `111672.55–111672.58` — `old_euid 10027 →
+  curr_euid 0` inside syscall 29 (the credential ioctl), plus `/data/adb/ksud` blocked at 221.
+  The 11-27 boot logs two more at `21034`. The guard was never patched on either boot, so §14's
+  Scope B changed nothing on the device. (E2, reporter device — the output of an unpatched unit.)
+- The 11-28 run also shows why the load cannot live in the handoff: its policy fixup failed four
+  times (`load_policy … Out of memory`, order-4 allocation), the script never reached
+  `handoff_run`, and the app still printed `KernelSU ready` with `enforce=0`. A load placed at
+  handoff time is skipped on exactly the runs that need it most.
+
+**Wiring, per slice** (L-level: new asset, attack-path prologue, run-store field — plan and
+approval before code):
+
+1. **Build and ship the asset.** `tools/secureguard_patch/build-assets.sh` (added 2026-11-29)
+   builds all three KMIs, checks each build's `.gnu.linkonce.this_module` against that line's
+   retail guard module, and stages `app/src/main/assets/modules/sgpatch-<kmi>.ko`; `--check`
+   re-verifies the shipped assets without a build. Inputs are the ACK trees, the target Images'
+   IKCONFIG configs and the retail modules already on disk (the script documents each). Record
+   the sha256 in the run log and in a build note (§15 says derive, not ship observed parameters;
+   the *module* is built per KMI, the patch decision stays runtime). First cut ships **all three
+   sampled KMIs** (`android12-5.10`, `android14-6.1`, `android15-6.6`) — operator decision
+   2026-11-29.
+2. **Stage it.** The existing staging is profile-spec-driven; sgpatch is KMI-driven and must be
+   staged whenever the gate says present-and-armed, independent of the pipeline. `SgpatchAssets`
+   copies the three assets into the run's working directory (direct entry: `workDir/sgpatch`;
+   Shizuku: `/data/local/tmp/ghostlock-app/sgpatch`, where that shell-uid process can read them)
+   and the app sets `GHOSTLOCK_SGPATCH_DIR`; a missing asset is not staged and the script logs
+   `asset=missing`. It is a separate variable from `MODULE_KO`, so the DirtyFrag pipeline's
+   module and sgpatch cannot overwrite each other. The **timer tool** is wired too: the service
+   stages the assets into its `workDir` (`/data/local/tmp/ghostlock-app/sgpatch`), the tool
+   writes the directory into its handoff sidecar from `GHOSTLOCK_SGPATCH_DIR` (its fake-cred
+   child has a fixed envp), and the shared core's call covers it.
+3. **Load early, in the prologue.** The function itself lives in the shared handoff core
+   (`src/core/handoff/handoff.sh`, embedded verbatim into both binaries), and `handoff_run` calls
+   it before the first attempt — that is the timer tool's call site. The GhostLock prologue calls
+   it a second time after the root-uid check and **before** `prepare_policy`/the fixup (the
+   `MODULE_PATH` insmod at `ops.cpp:632` is the precedent); `SGPATCH_DONE` makes the core's later
+   call a no-op. Not placed only in `handoff.sh` because the core runs after the fixup and the
+   2026-11-28 abort would have skipped it.
+4. **Gate, readback, store.** §15 steps 1–4 verbatim; one log line
+   `[*] sgpatch: present=… armed=… kmi=… asset=… rc=… patched=N`, mirrored into the run store's
+   meta. Expect `patched=2` on 5.10/6.1, `3` on 6.6.
+5. **Failure policy — decided 2026-11-29: log and continue.** Guard present and armed, but the
+   module is missing, refuses, or reports a short patch: record what happened (`present`, `armed`,
+   `kmi`, `asset`, `rc`, `patched` — including "absent"/"refused") in the run log and the run
+   store's meta, and continue the run. The post-patch outcome is the diagnosis we want: an armed
+   unit that still kills `su` after a run is now a recorded fact instead of a silent one, and our
+   own chain does not depend on the patch (the spin stays). Nothing in the failure path is fatal;
+   the enforcing restore is unchanged and owned by the handoff as before. This supersedes §15's
+   "fail closed" — that rule predates the decision (see the §15 note).
+6. **Keep it loaded.** Never `rmmod` by default (§5 decision 1); the spin stays as defence in
+   depth, so our own chain does not depend on the patch having loaded.
+7. **Verification (this is also the missing E3 row in §2).** On the reporter's Neo7 (locked,
+   6.1.134): a run records `patched=2`; after it, `su -c id` survives and dmesg has no
+   `oplus_root_killed`; lab control only — `rmmod sgpatch` restores the kill, never a user-device
+   procedure.
+
+**Not in this plan:** the SELinux policy fixup's remaining items — making it non-fatal and the
+false `KernelSU ready`/`enforce=0` verdict. (Its memory side is now partly handled: the fixup logs
+`/proc/meminfo` + `/proc/buddyinfo` and runs `sync; echo 3 > drop_caches; echo 1 > compact_memory`
+before each `load_policy`, measured 2026-11-29 — the route leaves availability flat while the
+failure tracks zero order-4 blocks, and prep raised the supply 3–5× on a healthy phone. Record:
+[`external/port/fixup-memory-2026-11-29/`](../../../../external/port/fixup-memory-2026-11-29/README.md).)
+The `oplus_sepolicy_reload` type-13 audit is report-only (§16) and is not in either patch scope.
+
+Status: **implemented 2026-11-29** (build 974, working tree) — slices 1–4 and 6, for the W1,
+DirtyFrag and **timer** paths. `tools/secureguard_patch/build-assets.sh` builds all three KMIs,
+layout-checks each against its retail guard module and stages
+`assets/modules/sgpatch-<kmi>.ko` (sha256 in the build note); `SgpatchAssets` stages them for the
+direct, DirtyFrag and Shizuku/timer paths (`GHOSTLOCK_SGPATCH_DIR`); the shared core defines
+`sgpatch_load` (called by `handoff_run`), the GhostLock prologue calls it early before the policy
+fixup, the timer's sidecar carries the directory, and every outcome is logged and continued, with
+the line mirrored into the run store's meta (`sgpatch=`). Gates: native build 0 warnings,
+`lint-tidy`, host tests incl. the core harness; app 317/1 skip, profile-core 69/1 skip;
+`cmp_disasm` vs build 973 — identical instruction counts (layout-shift annotations and the known
+missing-symbol control only). Device: **E2 done** on the 6.6 unit with the armed copy (§18 result: `patched=3`, the exec events
+silenced, `sgpatch=` in the meta). **E3 pending** — a retail-locked unit, and the 6.1 `su` kill
+(the reporter's Neo7).
+
+## 18. On-device protocol — the armed copy on the unlocked OnePlus (E2, 2026-11-29)
+
+**What this does and does not prove.** The OnePlus 13s in this workshop is unlocked, so its retail
+guard is inert at boot; loading the **armed copy** (`is_unlocked()` forced to 0) makes the vendor
+module register on a real phone in a real boot. That is an E2-level check of the *wiring*: the app
+stages the asset, the root script's gate picks it by KMI, `insmod` patches the handlers, and the
+guard's events stop. It is **not** E3: the retail verified-boot state (guard armed from boot, the
+userspace daemon's action, any anti-tamper reaction) still needs a genuinely locked unit — for the
+6.1 kill that started this thread, the reporter's Neo7. Do not relock this unit for the test (§5.1
+and the 2026-11-29 discussion: the dev rig must stay flashable, and the experiments most likely to
+strand a locked unit are the ones we would run on it).
+
+**Rig.** OnePlus 13s `CPH2723` / `OP612BL1`, OxygenOS `16.0.2.400(EX01)`, kernel
+`6.6.66-android15-8-g29d86c5fc9dd-abogki428889875-4k`, bootloader unlocked, KSU (SukiSU) permanent from
+`init_boot` (so a root channel exists without a run). Armed copy:
+`external/port/secureguard-patch-device-2026-11-27/modules/oplus_secure_guard_new-armed.ko`
+(md5 `df0fc094…`); the build under test and its three assets.
+
+**Steps.**
+
+1. **Baseline.** Record `uname -r`, `ro.boot.verifiedbootstate`, the `oplus_secure_guard_new`
+   line in `/proc/modules`, `getenforce`, and `su -c id` (uid 0, `u:r:su:s0`).
+2. **Arm the guard.** As root: `rmmod oplus_secure_guard_new`, `insmod` the armed copy from
+   `/data/local/tmp`, and confirm it registered (dmesg `main init end & succeed`, not
+   `detected unlocked, init do noting`). Start `oplus_events` so the daemon records events.
+   Then create the lab marker `/data/data/com.sesame.app/files/sgpatch.force`: the boot property
+   still says `orange`, so without it the gate correctly skips (`skip=unlocked`); with it the app
+   exports `GHOSTLOCK_SGPATCH_FORCE=1` and the gate logs `forced=1`. It is a bench switch only —
+   remove it in cleanup.
+3. **Negative baseline (no sgpatch).** An app-uid `su` should produce exactly one exec event —
+   `oplus_report_execveat_new … /data/adb/ksud result execve_block` plus the
+   `LIKE:guard: … need kill` line — and the daemon a type-3 record; no type-0, no kill, no reboot
+   (the 2026-11-28 finding for this build).
+4. **Install the build and run it once.** The app stages `sgpatch-android15-6.6.ko` and the root
+   script's `sgpatch_load` loads it. Expect in the app log
+   `[*] sgpatch: present=… armed=1 kmi=android15-6.6 asset=… rc=0 readback=sgpatch: 3 handler(s) patched`
+   (and `sgpatch=` in the run store's meta), and in dmesg the three patch lines
+   (`do_execveat_common_entry_handler`, `oplus_exe_block_ret_handler`,
+   `oplus_root_check_post_handler`, readback `d2800000 d65f03c0`).
+5. **After the run.** A fresh app-uid `su` produces **no** guard event; `su` returns uid 0. If the
+   run was the DirtyFrag pipeline, expect and record the one out-of-scope type-13 sepolicy-reload
+   audit from the policy fixup.
+6. **A/B (lab only).** `rmmod sgpatch` → the exec event returns; load it again → silent. This is
+   the behavioural control; never a product action.
+7. **Cleanup.** `rmmod sgpatch`, unload the armed copy, reload the retail guard (it must log
+   `detected unlocked, init do noting.`), stop `oplus_events`, remove `/data/local/tmp` files,
+   confirm `getenforce` **Enforcing**.
+
+**Safety.** No partition is written and the bootloader is never locked. The one lab-only risk is
+step 2's unload of the vendor module — done on this unit on 2026-11-28, but §5.1's Ace6 precedent
+(vendor anti-tamper on an unload) means it stays a bench action with the phone flashable as the
+escape hatch.
+
+**Record.** A session directory `external/port/<question>/` with the baseline lines, the app log
+export, the run-store meta, the dmesg excerpts (armed-registration, the three patch lines, the
+post-patch silence, the type-13 line), and the module hashes — text only.
+
+**Result (2026-11-29, build 974).** Ran on the 13s with the armed copy: gate `rc=0`, `3 handler(s)
+patched` in the kernel and in the app log, `sgpatch=` in the run store's meta, and the post-patch
+`su` produced **zero** guard events (baseline: one `execve_block` per `su`). The first pass found
+and fixed three defects — the meta mirror read the export name instead of the on-disk `log`, the
+armed-copy bench had no way past the `orange` skip (hence the marker), and the gate line was
+written twice. Record: [`external/port/sgpatch-wiring-2026-11-29/`](../../../../external/port/sgpatch-wiring-2026-11-29/README.md).
+Still E3-pending: a retail-locked 6.6 unit, and any 6.1/5.10 kill behaviour.

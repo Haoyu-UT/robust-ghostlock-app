@@ -1220,7 +1220,8 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
         val writeSidecar: (String, ByteArray) -> Boolean = { name, bytes ->
             runCatching { archive.writeSidecar(name, bytes) }.getOrDefault(false)
         }
-        return try {
+        var runCode = -1
+        try {
             /* First line of every archived run log: which app build produced it. */
             archivedLog(
                 "<k> Sesame ${BuildConfig.VERSION_NAME}+${BuildConfig.VERSION_CODE} " +
@@ -1243,10 +1244,30 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
             /* Recorded before the descriptor closes: a run that ends without a
              * terminal state reads as interrupted at the next start. */
             archive.finish(if (code in completedCodes) RunLogState.COMPLETED else RunLogState.FAILED)
-            code
+            runCode = code
         } finally {
             runCatching { archive.close() }
         }
+        /* The root script's SecureGuard gate writes its outcome to its own
+         * log, which the archive carries as a [ksu] line; mirror it into the
+         * run store's meta (plan §17 slice 4). Best-effort: a run without the
+         * line simply has no meta entry. The on-disk run log is RunLogStore's
+         * fixed `log`, not the export display name. */
+        runCatching {
+            val logFile = File(archive.folderFile, RunLogStore.LogName)
+            if (logFile.isFile) {
+                val gate = logFile.useLines { lines ->
+                    lines.firstOrNull { it.contains("[*] sgpatch:") }
+                }
+                if (gate != null) {
+                    RunLogStore.appendMeta(
+                        archive.folderFile,
+                        "sgpatch=" + gate.substringAfter("[*] sgpatch:").trim(),
+                    )
+                }
+            }
+        }
+        return runCode
     }
 
     /**
@@ -1433,6 +1454,15 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
                 environment()["GHOSTLOCK_HOME"] = filesDir.absolutePath
                 environment()["TMPDIR"] = filesDir.absolutePath
                 environment()["HOME"] = filesDir.absolutePath
+                /* The same SecureGuard patch set the W1 run stages: the
+                 * DirtyFrag stage also loads the SELinux policy and hands off
+                 * to a root manager (plan §17). */
+                SgpatchAssets.stage(appContext, File(filesDir, "sgpatch"))?.let {
+                    environment()[SgpatchAssets.ENV_DIR] = it.absolutePath
+                    if (SgpatchAssets.forceMarkerExists(appContext)) {
+                        environment()[SgpatchAssets.ENV_FORCE] = "1"
+                    }
+                }
                 /* The root script and its tail must be this stage's own; the
                  * shared default file let a failed run show a previous run's
                  * script lines (the same-named file is appended by every
@@ -1886,6 +1916,16 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
                     environment()["TMPDIR"] = workDir.absolutePath
                     environment()["HOME"] = workDir.absolutePath
                     environment()["GHOSTLOCK_KSU_LOG"] = ksuLog.absolutePath
+                    /* The per-KMI SecureGuard patch modules; the root script's
+                     * gate picks by KMI and logs whichever outcome, and the run
+                     * continues (plan §17). Absent assets leave the variable
+                     * unset and the gate a no-op. */
+                    SgpatchAssets.stage(appContext, File(workDir, "sgpatch"))?.let {
+                        environment()[SgpatchAssets.ENV_DIR] = it.absolutePath
+                        if (SgpatchAssets.forceMarkerExists(appContext)) {
+                            environment()[SgpatchAssets.ENV_FORCE] = "1"
+                        }
+                    }
                     /* The ordered handoff list: this process writes the root
                      * script on the full chain paths and hands it to the
                      * victim's shell; the sidecar beside the script carries the

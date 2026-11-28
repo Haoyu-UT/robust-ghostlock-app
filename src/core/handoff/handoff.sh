@@ -90,6 +90,75 @@ ksu_wait() {
   ksu_ready
 }
 
+# SecureGuard neutralisation (secureguard-patch-plan.md §17). Loads the per-KMI
+# sgpatch module whose asset the caller staged and named in SGPATCH_DIR.
+#
+# Best-effort by operator decision (2026-11-29): guard absent, unit unlocked,
+# asset missing, insmod refused, short patch — every outcome is logged and the
+# run continues, because the post-patch behaviour is the diagnosis. Nothing
+# here is fatal and nothing here unloads.
+#
+# Two call sites, one definition: the GhostLock prologue calls it early (before
+# the SELinux policy fixup), and handoff_run calls it here — which is the timer
+# tool's only call site. SGPATCH_DONE makes the second call a no-op.
+# One record per outcome, written once: the GhostLock paths have a LOG the app
+# tails; the timer runs with LOG empty and its only sink is stdout.
+sg_log() {
+  if [ -n "${LOG:-}" ]; then handoff_log "$*"; else printf '%s\n' "$*"; fi
+}
+
+SGPATCH_FORCE="${SGPATCH_FORCE:-0}"
+sgpatch_load() {
+  [ "${SGPATCH_DONE:-0}" = 1 ] && return 0
+  SGPATCH_DONE=1
+  if [ -z "${SGPATCH_DIR:-}" ]; then
+    sg_log '[*] sgpatch: staged=none (no asset dir) skip=no-assets'
+    return 0
+  fi
+  sg_present=''
+  for m in oplus_security_guard oplus_secure_guard oplus_secure_guard_new; do
+    command grep -q "^$m " /proc/modules 2>/dev/null &&
+      sg_present="${sg_present:+$sg_present,}$m"
+  done
+  sg_rel=$(uname -r)
+  sg_av=$(echo "$sg_rel" | command grep -o 'android[0-9]*' | head -n 1)
+  sg_mm=$(echo "$sg_rel" | cut -d- -f1 | cut -d. -f1-2)
+  sg_kmi="$sg_av-$sg_mm"
+  sg_armed=1
+  case "$(getprop ro.boot.verifiedbootstate 2>/dev/null)" in orange) sg_armed=0 ;; esac
+  # Lab override (plan §18): an armed copy of the guard can be loaded on an
+  # unlocked unit, where the boot property still says orange. Never a product
+  # default; the app sets it only when its `sgpatch.force` marker exists.
+  if [ "$sg_armed" -eq 0 ] && [ "$SGPATCH_FORCE" = 1 ]; then
+    sg_armed=1
+    sg_forced=1
+  fi
+  sg_tag="armed=$sg_armed"
+  [ "${sg_forced:-0}" = 1 ] && sg_tag="$sg_tag forced=1"
+  if [ -z "$sg_present" ]; then
+    sg_log "[*] sgpatch: present=none $sg_tag kmi=$sg_kmi skip=no-guard"
+    return 0
+  fi
+  if [ "$sg_armed" -eq 0 ]; then
+    sg_log "[*] sgpatch: present=$sg_present $sg_tag kmi=$sg_kmi skip=unlocked"
+    return 0
+  fi
+  if command grep -q '^sgpatch ' /proc/modules 2>/dev/null; then
+    sg_log "[*] sgpatch: present=$sg_present $sg_tag kmi=$sg_kmi already-loaded"
+    return 0
+  fi
+  sg_ko="$SGPATCH_DIR/sgpatch-$sg_kmi.ko"
+  if [ ! -f "$sg_ko" ]; then
+    sg_log "[*] sgpatch: present=$sg_present $sg_tag kmi=$sg_kmi asset=missing skip=no-asset"
+    return 0
+  fi
+  insmod "$sg_ko" >>"${LOG:-/dev/null}" 2>&1
+  sg_rc=$?
+  sg_back=$(timeout 2 dmesg 2>/dev/null | command grep -o 'sgpatch: .*' | tail -n 3 | tr '\n' ';')
+  sg_log "[*] sgpatch: present=$sg_present $sg_tag kmi=$sg_kmi asset=$sg_ko rc=$sg_rc readback=${sg_back:-none}"
+  return 0
+}
+
 # KernelSU: late-load the staged ksud. When the module is already loaded (root
 # from boot) there is nothing to do; the readiness check is the same fact
 # either way.
@@ -256,6 +325,7 @@ handoff_parse() {
 # is a failure of that target, and the next target is attempted.
 handoff_run() {
   handoff_safe_mode
+  sgpatch_load
   handoff_pre_attempt
   hr_target=''
   hr_kind=''
