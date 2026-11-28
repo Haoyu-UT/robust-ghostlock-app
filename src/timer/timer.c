@@ -60,6 +60,7 @@
 #include "handoff_script.h"
 #include "kbuilds.h"
 #include "profile_fields.h"
+#include "support/cpu_pin.h"
 
 #define TR "/sys/kernel/tracing"
 /* The compiled victim preference, used only when the platform exposes no
@@ -343,21 +344,21 @@ static int wr(const char *p, const char *s)
     close(fd);
     return r < 0 ? -1 : 0;
 }
+/* One exact pin through the shared core (support/cpu_pin.h): a single-CPU set
+ * whose read-back must be exactly that CPU. The timer keeps its own log text. */
 static int pin_cpu(int cpu, const char *who)
 {
-    cpu_set_t set, got;
+    struct cpu_pin_result r;
 
     if (cpu < 0 || cpu >= CPU_SETSIZE)
         return -1;
-    CPU_ZERO(&set);
-    CPU_SET(cpu, &set);
-    if (sched_setaffinity(0, sizeof(set), &set))
+    r = cpu_pin_exact(cpu);
+    if (!r.set_ok)
     {
-        logf("[cpu] %s: cpu%d refused (%s)\n", who, cpu, strerror(errno));
+        logf("[cpu] %s: cpu%d refused (%s)\n", who, cpu, strerror(r.error));
         return -1;
     }
-    CPU_ZERO(&got);
-    if (sched_getaffinity(0, sizeof(got), &got) || !CPU_ISSET(cpu, &got))
+    if (!r.exact)
     {
         logf("[cpu] %s: cpu%d missing from the read-back\n", who, cpu);
         return -1;
@@ -401,28 +402,8 @@ static int pin_role(int pref, const char *who)
  * GhostLock rule): the exec path, the crash and the free all run there. */
 static unsigned long cpu_max_freq(int cpu)
 {
-    static const char *const names[] = {"cpuinfo_max_freq",
-                                        "scaling_max_freq"};
-    char path[128], buf[32];
-
-    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-    {
-        ssize_t n;
-        int fd;
-
-        snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu%d/cpufreq/%s", cpu, names[i]);
-        fd = open(path, O_RDONLY);
-        if (fd < 0)
-            continue;
-        n = read(fd, buf, sizeof(buf) - 1);
-        close(fd);
-        if (n <= 0)
-            continue;
-        buf[n] = 0;
-        return strtoul(buf, NULL, 10);
-    }
-    return 0;
+    /* The shared core's cpuinfo_max_freq/scaling_max_freq read. */
+    return (unsigned long)cpu_pin_max_khz(cpu);
 }
 /*
  * Derive the layout from the running mask.  Each allowed CPU is probed once
@@ -449,7 +430,7 @@ static void derive_cpus(void)
         if (CPU_ISSET(c, &set))
             allowed[n_allowed++] = c;
     for (int i = 0; i < n_allowed; i++)
-        if (!pin_cpu(allowed[i], "probe"))
+        if (cpu_pin_probe(allowed[i]))
             g_avail[g_n_avail++] = allowed[i];
     if (!g_n_avail)
     {

@@ -209,7 +209,7 @@ NATIVE_HOST_TESTS := \
   number_parse_test runtime_paths_test runtime_config_test handoff_probe_test victim_context_test \
   victim_spin_test \
   run_state_test address_space_test cpp_link_probe_test compat_bitmap_test dirtyfrag_verdict_test \
-  anchor_align_test cpu_select_test
+  anchor_align_test cpu_select_test cpu_pin_test
 
 native-host-tests: $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS)) handoff-script-test
 	@status=0; for test in $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS)); do $$test || status=1; done; exit $$status
@@ -310,6 +310,10 @@ $(HOST_BUILD_DIR)/runtime_config_test: core/tests/runtime_config_test.cpp core/s
 $(HOST_BUILD_DIR)/cpu_select_test: core/tests/cpu_select_test.cpp core/session/cpu_select.h core/session/cpu_select.cpp
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/cpu_select_test.cpp core/session/cpu_select.cpp core/support/native_resource.cpp -o $@
+
+$(HOST_BUILD_DIR)/cpu_pin_test: core/tests/cpu_pin_test.cpp core/support/cpu_pin.h core/support/cpu_affinity.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
 $(HOST_BUILD_DIR)/backend_contract_test: core/tests/backend_contract_test.cpp \
   core/route/backend_contract.hpp core/route/backend_policy.hpp core/route/component_catalog.hpp \

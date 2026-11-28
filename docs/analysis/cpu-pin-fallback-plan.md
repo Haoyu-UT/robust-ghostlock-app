@@ -1,8 +1,8 @@
 # The CPU-pin fallback (both carriers)
 
 Status: **part 1 implemented and device-gated** (2026-11-19, the AArch32 helper); **part 2
-proposed, not implemented** (2026-11-28, the native 64-bit race) — L-level, attack-path, needs
-operator approval before code; **part 3 proposed** (2026-11-28, one shared pin core).
+implemented 2026-11-28** (the native 64-bit race, build 973); **part 3 implemented 2026-11-28**
+(the shared `support/cpu_pin.h` core with `cpu_affinity.hpp` as its C++ wrapper).
 
 **Why, shared.** The vendor's WALT `core_ctl` keeps only `min_cpus` of a cluster in
 `cpu_active_mask` and rotates which. A pin to a paused CPU returns `EINVAL` (the reachable one is
@@ -116,6 +116,18 @@ fallback (pre-registered: zero failed pins, every run completes); the held serie
 that the change is inert when nothing is paused. The duchamp/CPH2723 runs are the zero-refusal
 regression (they must show the same completion rate and no new pin lines).
 
+**Result (2026-11-28, build 973).** Diting 5.10.236, hold off, `select_stack`, one fresh boot
+per run, interleaved A2/B2 ×5: A (971, exact-pin only) **10/10 completed** with **48 failed pins
+in 7/10 runs** and no moves; B (build 973) **10/10 completed** with **zero failed pins**, 16
+moves in 5/10 runs, always a distinct pair. Completion is unchanged because the W1 ladder
+absorbs the aborts (as the 2026-11-23 cpu-pair A/B predicted); the change removes the retry
+storm and the latent failure when a CPU stays out longer than the ladder (the W1p gate's three
+preliminary deaths), and the A arm's 12-abort run reached `exploit complete` at T+15.4 s against
+T+6.9 s for a two-move B run. Host suite and lint green, `cmp_disasm` shows only the expected
+thread-shape changes, the compat helper's compat-multicast gate re-ran 3/4 with 8/8 clean route
+calls (the one W3-0 reboot is the class its 2026-11-19 gate saw), and the timer's `ids` mode
+prints a byte-identical CPU layout on the old and new binaries.
+
 ## Part 3 — one shared pin core (proposal)
 
 Three independent implementations of the same rules exist today:
@@ -174,10 +186,9 @@ helper's per-walk check stays as gated; its mismatch path refuses the call.
   be allowed, or refused until the timing is measured on the little cores? The 2026-11-23 A/B
   puts the little-cluster cost at ~13 % native time, so same-cluster-first is the likely rule for
   both carriers.
-- (c) The trigger in the cpu-pair record — revisit "if a device shows the refusal class at a
-  rate the ladder cannot absorb" — is arguably met by the 2026-11-28 W1p preliminary runs (three
-  consecutive pin deaths) and arguably not by the unheld 6.1/6.6 rigs (zero refusals). Decide
-  whether to implement part 2 now or record the trigger as device-specific.
+- (c) **Resolved 2026-11-28:** the trigger was met by the W1p gate's three pin deaths with the
+  hold off; part 2 is implemented. The A/B above shows the class firing on 7/10 runs without the
+  fix, so no further device evidence is needed to keep it.
 - (d) The timer has no mid-run CPU check. Keep its part-3 migration behavior-identical first; add
   the guard only if the A/B shows the class there (its roles pin at thread/role start and the
   main thread re-pins at several points, so the exposure is narrower than the race's).

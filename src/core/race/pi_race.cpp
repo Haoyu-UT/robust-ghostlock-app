@@ -29,6 +29,8 @@ bool ghostlock::race::PiRace::reset(
     consumer_success.store(0, std::memory_order_relaxed);
     consumer_inflight.store(0, std::memory_order_relaxed);
     cpu_error.store(0, std::memory_order_relaxed);
+    waiter_cpu.store(-1, std::memory_order_relaxed);
+    consumer_cpu_eff.store(-1, std::memory_order_relaxed);
     route_delay_usec.store(initial_delay_usec,
                            std::memory_order_relaxed);
     fast_repair.store(0, std::memory_order_relaxed);

@@ -90,6 +90,13 @@ namespace ghostlock::race {
         /* Set by a worker whose verified CPU pin failed; the race then reports
          * ROUTE_RETRYABLE / step 34 instead of running the dance. */
         std::atomic<int32_t> cpu_error;
+        /* The CPUs the workers actually pinned to: the profile pair normally,
+         * another CPU after the shared fallback. -1 until that worker resolves.
+         * The waiter publishes its CPU before it builds the chain; the consumer
+         * excludes it, so the pair stays two distinct CPUs even when the
+         * vendor's cpu_active set forced a move. */
+        std::atomic<int32_t> waiter_cpu;
+        std::atomic<int32_t> consumer_cpu_eff;
         std::atomic<uint32_t> route_delay_usec;
         std::atomic<int32_t> fast_repair;
 

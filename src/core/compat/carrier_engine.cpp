@@ -262,39 +262,16 @@ namespace {
         return ghostlock::cpu_affinity::pin_current_thread(static_cast<int>(cpu)).exact;
     }
 
-    /* The available-highest fallback. The universe is every CPU the process
-     * may actually use, never the calling thread's current mask: the helper
-     * is forked from a main thread already pinned to one CPU, so that mask
-     * can be a single CPU while the cpuset still permits others (the real
-     * 6.1.134 report: preferred 4 refused, fallback saw only {7} and gave
-     * up with -1). Each candidate is accepted only when pin_cpu()'s readback
-     * says the pin took effect, so a vendor affinity override (setaffinity
-     * returns success, readback differs) is skipped instead of retried.
-     * Ranks by cpuinfo_max_freq (the cluster order the native picker uses)
-     * and never returns the other thread's CPU. The shared probe restores
-     * the thread's mask after each candidate; resolve_cpu() pins the chosen
-     * CPU again. */
+    /* The available-highest fallback, now the shared core's: it probes every CPU
+     * the process may actually use -- never the calling thread's current mask,
+     * because the helper is forked from a main thread already pinned to one CPU
+     * (the 6.1.134 report: preferred 4 refused, fallback saw only {7} and gave
+     * up with -1). Each candidate is accepted only when the exact readback says
+     * the pin took effect, so a vendor affinity override is skipped instead of
+     * retried; ranking is by cpuinfo_max_freq and the other thread's CPU is
+     * never returned (support/cpu_pin.h). */
     int fallback_cpu(int exclude) noexcept {
-        int best = -1;
-        long best_khz = -1;
-        for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
-            if (cpu == exclude) continue;
-            if (!ghostlock::cpu_affinity::probe_cpu(cpu)) continue;
-            char path[96];
-            std::snprintf(path, sizeof(path),
-                          "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
-            long khz = 0;
-            if (FILE *f = std::fopen(path, "r")) {
-                char buffer[32] = {};
-                if (std::fgets(buffer, sizeof(buffer), f)) khz = std::strtol(buffer, nullptr, 10);
-                std::fclose(f);
-            }
-            if (khz > best_khz) {
-                best_khz = khz;
-                best = cpu;
-            }
-        }
-        return best;
+        return ghostlock::cpu_affinity::pick_best(exclude);
     }
 
     /* The kernel's own answer to "which CPUs can this 32-bit thread use":

@@ -34,22 +34,31 @@ namespace ghostlock::race {
         return true;
     }
 
-    /* Set one CPU and require the readback to be exactly that CPU: a mask that
-     * still lists a paused CPU, or a kernel that refunds the request, both show
-     * up here before the dance. */
-    static bool pin_thread_verified(int32_t cpu, const char *role) {
-        const auto pinned = cpu_affinity::pin_current_thread(cpu);
+    /* Resolve one role's CPU through the shared pin core: the preferred CPU,
+     * then the best verified CPU that is not the partner's, bounded (part 3 of
+     * the CPU-pin fallback plan). The pair only has to be two distinct CPUs; a
+     * vendor (core_ctl) refusal of the preferred CPU moves the role instead of
+     * failing the run, where the old exact-pin-only path aborted and the stage
+     * retried the same dead pair. */
+    static int32_t pin_role_verified(int32_t preferred, int32_t exclude,
+                                     const char *role) {
+        const int32_t cpu = cpu_affinity::resolve_cpu(preferred, exclude, 4);
         char mask[128] = "unreadable";
-        if (pinned.readback_ok) {
-            cpu_affinity::format_mask(pinned.mask, mask, sizeof(mask));
+        cpu_set_t allowed;
+        if (cpu >= 0 && cpu_affinity::read_mask(&allowed))
+            cpu_affinity::format_mask(allowed, mask, sizeof(mask));
+        if (cpu < 0) {
+            pr_warning("%s pin: no CPU accepted (preferred=%d exclude=%d)\n",
+                       role, preferred, exclude);
+            return -1;
         }
-        if (pinned.exact) {
+        if (cpu != preferred) {
+            pr_info("%s pin: preferred cpu=%d refused; cpu=%d allowed=%s\n",
+                    role, preferred, cpu, mask);
+        } else {
             pr_info("%s pin verified: cpu=%d allowed=%s\n", role, cpu, mask);
-            return true;
         }
-        pr_warning("%s pin: cpu=%d set_rc=%d errno=%d allowed=%s\n", role, cpu,
-                   pinned.set_ok ? 0 : -1, pinned.error, mask);
-        return false;
+        return cpu;
     }
 
     /* The waiter holds the chain futex by the time the later checks run; the
@@ -76,15 +85,23 @@ namespace ghostlock::race {
             pr_info("waiter thread tid=%d cpu=%d allowed=%s (pre-pin)\n",
                     tid, sched_getcpu(), mask);
         }
-        /* The waiter is the victim: it must be on main_cpu, and the pin must
-         * be exact, before the chain is built. */
-        if (!pin_pair_ok(*race, "waiter") ||
-            !pin_thread_verified(race->main_cpu, "waiter")) {
+        /* The waiter is the victim: it must pin (the preferred main_cpu, or the
+         * shared fallback's CPU) before the chain is built, and it publishes
+         * the CPU so the consumer can exclude it. */
+        if (!pin_pair_ok(*race, "waiter")) {
             race->cpu_error.store(1);
             race->route_status = pin_failure_status();
             race->route_done.store(1);
             return nullptr;
         }
+        const int32_t waiter_cpu = pin_role_verified(race->main_cpu, -1, "waiter");
+        if (waiter_cpu < 0) {
+            race->cpu_error.store(1);
+            race->route_status = pin_failure_status();
+            race->route_done.store(1);
+            return nullptr;
+        }
+        race->waiter_cpu.store(waiter_cpu);
         if (support::futex_op(&race->chain_futex, FUTEX_LOCK_PI, 0, nullptr, nullptr, 0) != 0)
             pr_error("waiter lock chain errno=%d\n", errno);
         race->waiter_ready.store(1);
@@ -187,13 +204,42 @@ namespace ghostlock::race {
     void *consumer_thread(void *arg) {
         auto *race = static_cast<PiRace *>(arg);
         support::disable_rseq_for_thread();
-        if (!pin_pair_ok(*race, "consumer") ||
-            !pin_thread_verified(race->consumer_cpu, "consumer")) {
+        if (!pin_pair_ok(*race, "consumer")) {
             race->cpu_error.store(1);
             race->consumer_stop.store(1);
             race->owner_stop.store(1);
             return nullptr;
         }
+        /* Serialize on the waiter's effective CPU: this thread starts before
+         * the waiter, so the value may not be published yet. Userspace wait
+         * only, bounded; a failed waiter bails it out immediately. */
+        int32_t waiter_cpu = -1;
+        for (int32_t spin = 0; spin < 2000; spin++) {
+            waiter_cpu = race->waiter_cpu.load();
+            if (waiter_cpu >= 0) break;
+            if (race->cpu_error.load()) {
+                race->consumer_stop.store(1);
+                race->owner_stop.store(1);
+                return nullptr;
+            }
+            usleep(1000);
+        }
+        if (waiter_cpu < 0) {
+            pr_warning("consumer pin: the waiter cpu was never published\n");
+            race->cpu_error.store(1);
+            race->consumer_stop.store(1);
+            race->owner_stop.store(1);
+            return nullptr;
+        }
+        const int32_t consumer_cpu =
+                pin_role_verified(race->consumer_cpu, waiter_cpu, "consumer");
+        if (consumer_cpu < 0) {
+            race->cpu_error.store(1);
+            race->consumer_stop.store(1);
+            race->owner_stop.store(1);
+            return nullptr;
+        }
+        race->consumer_cpu_eff.store(consumer_cpu);
         /* The pre-walk fact is logged HERE, at thread start, never inside the
          * release path: a write(2) to the run-log pipe costs milliseconds, and a
          * log line between the route's release and `consumer_inflight` makes
@@ -211,9 +257,26 @@ namespace ghostlock::race {
                     static_cast<long>(syscall(SYS_gettid)), sched_getcpu(), mask);
         }
         int32_t seen = 0;
+        bool idle_checked = false;
         while (!race->consumer_stop.load()) {
             int32_t seq = race->consumer_go.load();
             if (seq == 0 || seq == seen) {
+                /* Mid-run guard, once per idle gap: the vendor silently rewrites
+                 * a pinned thread's affinity when its CPU is deactivated
+                 * (core_ctl migrates it, no error), which could let the walk run
+                 * on the waiter's CPU -- the same-CPU clobber the pair prevents.
+                 * Checked here, between sequences, never inside the window: one
+                 * sched_getcpu (vDSO on arm64) per call, and nothing logs. */
+                if (!idle_checked) {
+                    idle_checked = true;
+                    const int32_t pinned = race->consumer_cpu_eff.load();
+                    if (pinned >= 0 && !cpu_affinity::check_cpu(pinned) &&
+                        !cpu_affinity::pin_current_thread(pinned).exact) {
+                        race->cpu_error.store(1);
+                        race->consumer_stop.store(1);
+                        return nullptr;
+                    }
+                }
                 __asm__ volatile (
 
 
@@ -222,6 +285,7 @@ namespace ghostlock::race {
                 continue;
             }
             seen = seq;
+            idle_checked = false;
             int32_t tid = race->waiter_tid.load();
             int32_t calls_this_seq = 0;
             while (!race->consumer_stop.load() &&
