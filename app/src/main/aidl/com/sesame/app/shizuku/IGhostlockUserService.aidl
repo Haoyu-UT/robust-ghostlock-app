@@ -34,6 +34,10 @@ interface IGhostlockUserService {
     /* The timer route (CVE-2026-98260): stage the tool and the canonical
      * profile document, run it as shell, and stream its log. The tool parks
      * on success and on several failures, so the service reports a verdict
-     * from the log markers and never kills the process. */
-    void runTimer(in String profileJson, in String mode, in String[] targets, IGhostlockCallback callback) = 7;
+     * from the log markers and never kills the process. `vrTagClear` is the
+     * user's vr.ko tag-clear choice (auto/on/off), passed to the tool as
+     * --vr-tag-clear; it applies the same preference the native backend
+     * reads from GHOSTLOCK_VRKO_TAG_CLEAR. */
+    void runTimer(in String profileJson, in String mode, in String[] targets,
+                  in String vrTagClear, IGhostlockCallback callback) = 7;
 }

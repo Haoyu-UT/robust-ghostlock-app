@@ -254,6 +254,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         profileJson: String,
         mode: String,
         targets: Array<String>,
+        vrTagClear: String,
         callback: IGhostlockCallback,
     ) {
         if (!running.compareAndSet(false, true)) {
@@ -262,7 +263,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
             return
         }
         Thread({
-            val outcome = runCatching { runTimerBlocking(profileJson, mode, targets, callback) }
+            val outcome = runCatching { runTimerBlocking(profileJson, mode, targets, vrTagClear, callback) }
                 .getOrElse { error ->
                     runCatching { callback.onLog("<s> error: ${error.message}") }
                     1
@@ -276,6 +277,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         profileJson: String,
         mode: String,
         targets: Array<String>,
+        vrTagClear: String,
         callback: IGhostlockCallback,
     ): Int {
         require(Process.myUid() == Process.SHELL_UID) {
@@ -327,6 +329,10 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
             argv += "--handoff-targets"
             argv += it.absolutePath
         }
+        /* The same user choice the native backend gets: the timer applies the
+         * shared vr.ko tag-clear policy before its credential write. */
+        argv += "--vr-tag-clear"
+        argv += vrTagClear.ifBlank { "auto" }
         argv += mode
         callback.onLog("<b> starting timer: ${argv.joinToString(" ")}")
         val process = ProcessBuilder(argv)

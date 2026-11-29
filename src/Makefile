@@ -17,7 +17,7 @@ else
   NDK_CXX := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(API)-clang++
 endif
 
-C_SRCS := core/profile/json.c
+C_SRCS := core/profile/json.c core/vrko/vrko_tag.c
 
 CXX_SRCS := \
   core/main.cpp \
@@ -133,8 +133,8 @@ DFPROBE_SRC := core/probe/dfprobe.c
 # evidence build; the tool uses raw syscalls and needs no newer surface.
 TIMER_API ?= 24
 TIMER_CC := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(TIMER_API)-clang
-TIMER_SRC := timer/timer.c timer/profile_fields.c core/profile/json.c
-TIMER_HDR := timer/profile_fields.h timer/kbuilds.h $(wildcard timer/kbuilds/*.h) core/profile/json.h
+TIMER_SRC := timer/timer.c timer/profile_fields.c core/profile/json.c core/vrko/vrko_tag.c
+TIMER_HDR := timer/profile_fields.h timer/kbuilds.h $(wildcard timer/kbuilds/*.h) core/profile/json.h core/vrko/vrko_tag.h
 TIMER_BIN := $(NATIVE_BUILD_DIR)/timer
 
 .PHONY: all ghostlock dfprobe timer clean product
@@ -207,7 +207,7 @@ NATIVE_HOST_TESTS := \
   target_constants_test native_resource_test \
   json_test timer_profile_test futex_hash_test scan_grid_test stride_verify_test slab_order_test \
   number_parse_test runtime_paths_test runtime_config_test handoff_probe_test victim_context_test \
-  victim_spin_test \
+  victim_spin_test vrko_tag_test \
   run_state_test address_space_test cpp_link_probe_test compat_bitmap_test dirtyfrag_verdict_test \
   anchor_align_test cpu_select_test cpu_pin_test
 
@@ -241,6 +241,7 @@ HOST_ATTACK_DATAFLOW_SOURCES := \
   core/session/runtime_config.cpp \
   core/session/cpu_select.cpp \
   core/session/victim_context.cpp \
+  core/vrko/vrko_tag.c \
   core/memory/heap_context.cpp \
   core/memory/address_space.cpp \
   core/race/pi_race.cpp \
@@ -303,9 +304,15 @@ $(HOST_BUILD_DIR)/runtime_time_test: core/tests/runtime_time_test.cpp core/suppo
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
-$(HOST_BUILD_DIR)/runtime_config_test: core/tests/runtime_config_test.cpp core/session/runtime_config.h
+$(HOST_BUILD_DIR)/runtime_config_test: core/tests/runtime_config_test.cpp core/session/runtime_config.h core/vrko/vrko_tag.c core/vrko/vrko_tag.h
 	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c core/vrko/vrko_tag.c -o $(HOST_BUILD_DIR)/runtime_config_test_vrko.o
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/runtime_config_test.cpp $(HOST_BUILD_DIR)/runtime_config_test_vrko.o -o $@
+
+$(HOST_BUILD_DIR)/vrko_tag_test: core/tests/vrko_tag_test.cpp core/vrko/vrko_tag.c core/vrko/vrko_tag.h
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Icore -c core/vrko/vrko_tag.c -o $(HOST_BUILD_DIR)/vrko_tag_test_vrko.o
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/vrko_tag_test.cpp $(HOST_BUILD_DIR)/vrko_tag_test_vrko.o -o $@
 
 $(HOST_BUILD_DIR)/cpu_select_test: core/tests/cpu_select_test.cpp core/session/cpu_select.h core/session/cpu_select.cpp
 	@mkdir -p $(HOST_BUILD_DIR)

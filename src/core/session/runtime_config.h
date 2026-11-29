@@ -2,6 +2,7 @@
 #define GHOSTLOCK_RUNTIME_CONFIG_H
 
 #include "profile/model.h"
+#include "vrko/vrko_tag.h"
 
 
 #include <cstdint>
@@ -17,6 +18,12 @@ namespace ghostlock::config {
         On = 1,
         Off = 2,
     };
+
+    /* The shared C policy and this enum must agree; vrko_tag_test pins the
+     * parser's strings. */
+    static_assert(static_cast<int>(VrKoMode::Auto) == VRKO_MODE_AUTO);
+    static_assert(static_cast<int>(VrKoMode::On) == VRKO_MODE_ON);
+    static_assert(static_cast<int>(VrKoMode::Off) == VRKO_MODE_OFF);
 
     /* One wire entry per line, empty lines dropped; a trailing newline is
      * legal. Pure, so the split has a host fixed-vector test. */
@@ -44,13 +51,10 @@ namespace ghostlock::config {
 
     /* Lenient parser for GHOSTLOCK_VRKO_TAG_CLEAR /
      * GHOSTLOCK_VRKO_SELINUX_BLOCK: on/1/true and off/0/false are the explicit
-     * values; anything else is Auto. */
+     * values; anything else is Auto. The accepted strings live in the shared
+     * policy so the timer tool and this backend cannot drift. */
     inline VrKoMode parse_vr_ko_mode(const char *value) noexcept {
-        if (value == nullptr) return VrKoMode::Auto;
-        const std::string_view v(value);
-        if (v == "on" || v == "1" || v == "true") return VrKoMode::On;
-        if (v == "off" || v == "0" || v == "false") return VrKoMode::Off;
-        return VrKoMode::Auto;
+        return static_cast<VrKoMode>(vrko_mode_parse(value));
     }
 
     /* One runtime snapshot captured once from the environment. Paths own their

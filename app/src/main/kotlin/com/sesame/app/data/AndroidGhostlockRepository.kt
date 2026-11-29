@@ -968,7 +968,7 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
             archivedLog(
                 "<s> timer document ${document.length}B sha256=${sha256Of(document)}",
             )
-            shizukuRunner.runTimer(document, "probe", emptyList(), archivedLog)
+            shizukuRunner.runTimer(document, "probe", emptyList(), vrKoTagClear.wire, archivedLog)
         }
     }
 
@@ -1020,7 +1020,13 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
                 "<s> timer document ${document.length}B sha256=${sha256Of(document)} mode=fake",
             )
             logHandoff(plan, archivedLog, null)
-            shizukuRunner.runTimer(document, "fake", HandoffWire.encode(plan), archivedLog)
+            shizukuRunner.runTimer(
+                document,
+                "fake",
+                HandoffWire.encode(plan),
+                vrKoTagClear.wire,
+                archivedLog,
+            )
         }
         if (code == TimerVerdict.NotStarted) {
             /* Shizuku was not ready / the tool never launched: the boot is
