@@ -62,6 +62,18 @@ the real device or in the emulator. The full list is in [`docs/DESIGN.md`](docs/
 
 *All numbers are from the r11 release-candidate build (2026-11-14 series, versionCode 745).*
 
+**Timer route (`KernelSnitch`, CVE-2026-98260)** — the standalone timer tool, delivered over Shizuku
+
+| Phone | Kernel | Trigger | Completed | Typical chain | Plant `go`→zombie | Measured |
+|---|---|---|---|---|---|---|
+| Redmi K50 Ultra (`diting`) | 5.10.236 | `core_state` | 10/10 | 1 s (median; one 16 s) | 34–68 ms | 2026-11-29 |
+| POCO X6 Pro 5G (`duchamp`) | 6.1.138 | `killable` | 10/10 | 18.5 s median (4–35 s) | 72–734 ms | 2026-11-29 |
+| OnePlus 13T | 6.6.66 | `killable` | 10/10 | 1 s (1–2 s) | 47–177 ms | 2026-11-29 |
+
+*Timer numbers: the standalone tool at `4a6123aa` (2,000-VMA locker range), one fresh boot per
+run, the diting with the CPU-active hold; plant time is the tool's `go`→zombie line. The
+50,000-VMA range read 10/10 / 10/10 / 7/10 on the same rigs with the plant at 0.15–10 s.*
+
 ## Prerequisites
 
 > [!WARNING]
