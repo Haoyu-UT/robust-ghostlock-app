@@ -152,6 +152,20 @@ sgpatch_load() {
     sg_log "[*] sgpatch: present=$sg_present $sg_tag kmi=$sg_kmi asset=missing skip=no-asset"
     return 0
   fi
+  # MediaTek MKP: the module's .text is read-only in stage 2, so a build without
+  # the handle destroy would panic at the first write. An asset that carries the
+  # `mkp_unprotect` parameter (its .modinfo names the parameter) is allowed; an
+  # older asset keeps the safe skip.
+  sg_mkp=''
+  command grep -q '^mkp ' /proc/modules 2>/dev/null && sg_mkp=mkp
+  if [ -n "$sg_mkp" ]; then
+    if command grep -a -q 'parm=mkp_unprotect' "$sg_ko" 2>/dev/null; then
+      sg_tag="$sg_tag mkp=unprotect"
+    else
+      sg_log "[*] sgpatch: present=$sg_present $sg_tag kmi=$sg_kmi asset=$sg_ko skip=mkp-no-unprotect"
+      return 0
+    fi
+  fi
   insmod "$sg_ko" >>"${LOG:-/dev/null}" 2>&1
   sg_rc=$?
   sg_back=$(timeout 2 dmesg 2>/dev/null | command grep -o 'sgpatch: .*' | tail -n 3 | tr '\n' ';')
