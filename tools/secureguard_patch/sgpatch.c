@@ -22,6 +22,9 @@
  *          look like a function entry are skipped, and the load fails only when
  *          nothing at all was patched.
  * force=1  patch even when the entry is not a recognised prologue.
+ * mkp_unprotect=0  (6.1 only) do not destroy the MKP handle over a target page first. On an
+ *          MKP unit the write then hits the stage-2 block; platforms without
+ *          mkp take the unchanged path either way.
  */
 
 #include <linux/module.h>
@@ -30,7 +33,20 @@
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
 #include <linux/string.h>
+#include <linux/rbtree.h>
+#include <linux/version.h>
 #include <asm/cacheflush.h>
+
+/*
+ * The MKP unprotect uses the MTK 6.1 service's rbtree layout and its
+ * destroy-handle wrapper; compile it only for that KMI. The other KMIs omit
+ * the parameter too, so the loader's capability probe skips those assets on an
+ * MKP unit instead of running a 6.1 path against a different service.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && \
+    LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+#define SG_MKP_UNPROTECT 1
+#endif
 
 #define MAX_TARGETS 8
 
@@ -43,6 +59,38 @@ MODULE_PARM_DESC(symbol, "Comma-separated guard handlers to neutralise");
 static bool force;
 module_param(force, bool, 0444);
 MODULE_PARM_DESC(force, "Patch even when the entry is not paciasp");
+
+#ifdef SG_MKP_UNPROTECT
+/*
+ * On a MediaTek MKP unit a module's .text is read-only in stage 2, so the vmap
+ * write below faults (the platform block). mkp.ko keeps one handle per protected
+ * physical range in its own rbtree; the service refuses an RW upgrade but accepts
+ * DESTROY_HANDLE (what the kernel itself does at module load/free), which resets
+ * the range to the default mapping (RW, executable). Destroy the covering handle
+ * first, then write. If the destroy does not return 0 the target is skipped: the
+ * write would panic the phone. Non-MKP units have no mkp module and take the
+ * unchanged path.
+ */
+static bool mkp_unprotect = true;
+module_param(mkp_unprotect, bool, 0444);
+MODULE_PARM_DESC(mkp_unprotect, "Destroy the MKP handle over a target page before writing");
+
+#define MKP_POLICY_DRV		1
+#define MKP_NODE_ADDR_OFF	0x18
+#define MKP_NODE_SIZE_OFF	0x20
+#define MKP_NODE_HANDLE_OFF	0x28
+
+typedef int (*mkp_destroy_fn)(uint32_t policy, uint32_t handle);
+
+struct mkp_done_range {
+	unsigned long addr;
+	unsigned long size;
+};
+
+static struct mkp_done_range mkp_done[MAX_TARGETS];
+static int nr_mkp_done;
+#endif /* SG_MKP_UNPROTECT */
+
 
 #define PACIASP   0xd503233fu
 #define MOV_X0_0  0xd2800000u
@@ -84,6 +132,120 @@ static int resolve_one(const char *name, unsigned long *addr)
 	return 0;
 }
 
+#ifdef SG_MKP_UNPROTECT
+static bool sg_ptr_ok(const void *p)
+{
+	return (unsigned long)p >= 0xffff000000000000ULL;
+}
+
+static struct module *sg_find_module(const char *name)
+{
+	struct module *m = THIS_MODULE;
+
+	do {
+		if (sg_ptr_ok(m) && m->state != MODULE_STATE_UNFORMED &&
+		    !strcmp(m->name, name))
+			return m;
+		m = list_next_entry(m, list);
+		if (!sg_ptr_ok(m))
+			return NULL;
+	} while (m != THIS_MODULE);
+	return NULL;
+}
+
+static unsigned long sg_module_symbol(struct module *m, const char *name)
+{
+	const struct mod_kallsyms *ks = &m->core_kallsyms;
+	unsigned int i;
+
+	if (!sg_ptr_ok(ks->symtab) || !sg_ptr_ok(ks->strtab) ||
+	    ks->num_symtab == 0 || ks->num_symtab > 5000)
+		return 0;
+	for (i = 0; i < ks->num_symtab; i++) {
+		const Elf_Sym *s = &ks->symtab[i];
+
+		if (!s->st_name || s->st_shndx == SHN_UNDEF)
+			continue;
+		if (!strcmp(ks->strtab + s->st_name, name))
+			return (unsigned long)s->st_value;
+	}
+	return 0;
+}
+
+static int mkp_unprotect_page(unsigned long addr)
+{
+	struct module *mkp;
+	struct rb_node *n;
+	struct page *page;
+	mkp_destroy_fn destroy;
+	unsigned long rb, ipa, daddr = 0;
+	unsigned long a = 0, sz = 0;
+	uint32_t handle = 0;
+	int i, found = 0, ret;
+
+	mkp = sg_find_module("mkp");
+	if (!mkp)
+		return 0;
+
+	page = vmalloc_to_page((void *)addr);
+	if (!page)
+		return -EINVAL;
+	ipa = page_to_phys(page) + offset_in_page(addr);
+
+	for (i = 0; i < nr_mkp_done; i++)
+		if (ipa >= mkp_done[i].addr &&
+		    ipa < mkp_done[i].addr + mkp_done[i].size)
+			return 0;
+
+	rb = sg_module_symbol(mkp, "mkp_rbtree");
+	if (!rb || !sg_ptr_ok((void *)rb)) {
+		pr_err("sgpatch: mkp_rbtree not resolvable; refusing to write\n");
+		return -ENOENT;
+	}
+	n = ((struct rb_root *)rb)->rb_node;
+	while (n) {
+		if (!sg_ptr_ok(n))
+			break;
+		a = *(unsigned long *)((char *)n + MKP_NODE_ADDR_OFF);
+		sz = *(unsigned long *)((char *)n + MKP_NODE_SIZE_OFF);
+		if (a && sz && ipa >= a && ipa < a + sz) {
+			handle = *(u32 *)((char *)n + MKP_NODE_HANDLE_OFF);
+			found = 1;
+			break;
+		}
+		n = (ipa < a) ? n->rb_left : n->rb_right;
+	}
+	if (!found) {
+		pr_err("sgpatch: no mkp handle covers %px (ipa %pa); refusing to write\n",
+		       (void *)addr, &ipa);
+		return -ENOENT;
+	}
+
+	ret = resolve_one("mkp_destroy_handle_hvc_call", &daddr);
+	if (ret || !daddr) {
+		pr_err("sgpatch: mkp_destroy_handle_hvc_call unresolvable (%d); refusing to write\n",
+		       ret);
+		return ret ? ret : -ENOENT;
+	}
+	destroy = (mkp_destroy_fn)daddr;
+	ret = destroy(MKP_POLICY_DRV, handle);
+	if (ret) {
+		pr_err("sgpatch: mkp destroy(handle %#x) returned %d; refusing to write\n",
+		       handle, ret);
+		return ret;
+	}
+	if (nr_mkp_done < ARRAY_SIZE(mkp_done)) {
+		mkp_done[nr_mkp_done].addr = a;
+		mkp_done[nr_mkp_done].size = sz;
+		nr_mkp_done++;
+	}
+	pr_info("sgpatch: mkp handle %#x over %px destroyed (range %#lx+%#lx)\n",
+		handle, (void *)addr, a, sz);
+	return 0;
+}
+
+#endif /* SG_MKP_UNPROTECT */
+
 static int patch_words(unsigned long addr, const u32 *words, size_t count)
 {
 	struct page *page;
@@ -121,6 +283,15 @@ static int patch_one(const char *name)
 			name, (void *)addr, entry);
 		return -EINVAL;
 	}
+#ifdef SG_MKP_UNPROTECT
+	if (mkp_unprotect) {
+		ret = mkp_unprotect_page(addr);
+		if (ret) {
+			pr_err("sgpatch: %s: MKP unprotect failed (%d); skipped\n", name, ret);
+			return ret;
+		}
+	}
+#endif /* SG_MKP_UNPROTECT */
 	ret = patch_words(addr, patch, ARRAY_SIZE(patch));
 	if (ret) {
 		pr_err("sgpatch: %s: write failed: %d\n", name, ret);
