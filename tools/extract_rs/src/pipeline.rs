@@ -6,7 +6,10 @@
 //!
 //! - `ghostlock`: the W1 -> W2 -> W3 credential chain. It is infeasible on a
 //!   KDP image (the forged `init_cred` pointer is rejected at the next LSM
-//!   hook), unknown when the KDP fact cannot be read.
+//!   hook), unknown when the KDP fact cannot be read, and infeasible when the
+//!   primitive check refuses the image (the rtmutex `waiter->task` fix
+//!   variant). The refusal also cuts `dirtyfrag`, whose W1 is the GhostLock
+//!   write.
 //! - `dirtyfrag`: W1 only, then the libc++ page-cache stub into init. It is
 //!   feasible only when the ESP shared-frag fix is absent, the UDP splice send
 //!   path attaches pages, and a route is feasible for W1. W1 is delivered by
@@ -135,21 +138,46 @@ pub fn measure(
     }
 }
 
-/// Build the two pipeline verdicts from the measured facts and the route
-/// verdicts. The order is stable: `ghostlock`, `dirtyfrag`.
+/// Build the two pipeline verdicts when no primitive check is supplied.
+///
+/// The real pass calls [`verdicts_with_primitive`]: a refused GhostLock
+/// primitive cuts both chains, which this form cannot see.
 pub fn verdicts(facts: &PipelineFacts, routes: &[RouteVerdict]) -> Vec<PipelineOption> {
-    let ghostlock = match facts.kdp {
-        Some(false) => PipelineOption::of("ghostlock", Feasibility::Feasible, "KDP is not enabled"),
-        Some(true) => PipelineOption::of(
+    verdicts_with_primitive(facts, routes, None)
+}
+
+/// Build the two pipeline verdicts from the measured facts, the route verdicts
+/// and the primitive check. `primitive_refusal` is `Some(reason)` when the
+/// image carries the rtmutex `waiter->task` fix variant: GhostLock's forged
+/// waiter no longer descends, and DirtyFrag's W1 — the same GhostLock write —
+/// is gone with it, so both pipelines are infeasible. The order is stable:
+/// `ghostlock`, `dirtyfrag`.
+pub fn verdicts_with_primitive(
+    facts: &PipelineFacts,
+    routes: &[RouteVerdict],
+    primitive_refusal: Option<&str>,
+) -> Vec<PipelineOption> {
+    let ghostlock = match primitive_refusal {
+        Some(reason) => PipelineOption::of(
             "ghostlock",
             Feasibility::Infeasible,
-            "KDP is enabled; the forged credential is rejected at the next LSM hook",
+            format!("the rtmutex fix variant is present: {reason}"),
         ),
-        None => PipelineOption::of(
-            "ghostlock",
-            Feasibility::Unknown,
-            "KDP fact unavailable (no IKCONFIG and no security_integrity_current symbol)",
-        ),
+        None => match facts.kdp {
+            Some(false) => {
+                PipelineOption::of("ghostlock", Feasibility::Feasible, "KDP is not enabled")
+            }
+            Some(true) => PipelineOption::of(
+                "ghostlock",
+                Feasibility::Infeasible,
+                "KDP is enabled; the forged credential is rejected at the next LSM hook",
+            ),
+            None => PipelineOption::of(
+                "ghostlock",
+                Feasibility::Unknown,
+                "KDP fact unavailable (no IKCONFIG and no security_integrity_current symbol)",
+            ),
+        },
     };
     /* W1 is a zero write delivered by whichever middleware route the profile
      * names; the DirtyFrag stage itself never touches the futex route. Naming
@@ -159,7 +187,13 @@ pub fn verdicts(facts: &PipelineFacts, routes: &[RouteVerdict]) -> Vec<PipelineO
         .iter()
         .filter(|route| route.verdict == Feasibility::Feasible)
         .collect();
-    let dirtyfrag = if facts.esp_fix != EspFix::Absent {
+    let dirtyfrag = if primitive_refusal.is_some() {
+        PipelineOption::of(
+            "dirtyfrag",
+            Feasibility::Infeasible,
+            "W1 is delivered by the GhostLock route, which the rtmutex fix variant cuts",
+        )
+    } else if facts.esp_fix != EspFix::Absent {
         PipelineOption::of(
             "dirtyfrag",
             Feasibility::Infeasible,
@@ -692,6 +726,31 @@ mod tests {
         );
         assert_eq!(verdicts[1].verdict, "infeasible");
         assert!(verdicts[1].reason.contains("no route"));
+    }
+
+    #[test]
+    fn a_patched_primitive_cuts_both_pipelines() {
+        /* The PD2507 / Honor shape: KDP off, ESP fix absent, a splice send
+         * path and select_stack feasible would read feasible/feasible, but
+         * remove_waiter() passes waiter->task to the PI walk. GhostLock is
+         * cut and DirtyFrag's W1 goes with it. */
+        let routes = vec![route("select_stack", Feasibility::Feasible)];
+        let verdicts = verdicts_with_primitive(
+            &facts(Some(false), EspFix::Absent, SendPath::SkbSpliceFromIter),
+            &routes,
+            Some(
+                "remove_waiter()@0x10751a0 passes waiter->task as the PI walk's \
+                 top_task (rt_mutex_adjust_prio_chain@0x107591c); the forged-waiter \
+                 chain is cut (rtmutex UAF fix variant present)",
+            ),
+        );
+        assert_eq!(verdicts[0].pipeline, "ghostlock");
+        assert_eq!(verdicts[0].verdict, "infeasible");
+        assert!(verdicts[0].reason.contains("remove_waiter()"));
+        assert_eq!(verdicts[1].pipeline, "dirtyfrag");
+        assert_eq!(verdicts[1].verdict, "infeasible");
+        assert!(verdicts[1].reason.contains("W1"));
+        assert!(default_order(&verdicts).is_empty());
     }
 
     #[test]

@@ -589,6 +589,14 @@ fn run(cli: &Cli) -> Result<i32> {
      * 98260 timer) is open: `ghostlock = null`, the full shared kernel block,
      * and the timer block. With no engine at all the pass exits 6 below. */
     let cve_fixed = primitive.is_err();
+    /* The refusal sentence is the pipeline verdict's reason: the pipeline
+     * classifier must see the primitive fact, or it reports a native route
+     * feasible on an image whose document says `ghostlock = null`. */
+    let primitive_refusal: Option<String> = match &primitive {
+        Ok(_) => None,
+        Err(ExtractError::AlreadyFixed(reason)) => Some(reason.clone()),
+        Err(err) => Some(err.to_string()),
+    };
     let facts_only = cve_fixed && !cli.analysis;
     match &primitive {
         Ok(remove_waiter) => eprintln!(
@@ -995,7 +1003,28 @@ fn run(cli: &Cli) -> Result<i32> {
         kernel_config.as_ref(),
         !cli.no_disasm,
     );
-    let pipeline_verdicts = pipeline::verdicts(&pipeline_facts, &route_verdicts);
+    let mut pipeline_verdicts = pipeline::verdicts_with_primitive(
+        &pipeline_facts,
+        &route_verdicts,
+        primitive_refusal.as_deref(),
+    );
+    /* A cut primitive leaves the timer as the only engine, and the facts-only
+     * document states it. Listing it here keeps `pipelines[]` and
+     * `pipeline_order` self-consistent (they would otherwise name only
+     * infeasible chains). */
+    if facts_only {
+        if let Some(reason) = timer_evidence
+            .as_ref()
+            .and_then(|evidence| evidence.get("verdict_reason"))
+            .and_then(|value| value.as_str())
+        {
+            pipeline_verdicts.push(pipeline::PipelineOption {
+                pipeline: "timer".to_string(),
+                verdict: "feasible".to_string(),
+                reason: format!("CVE-2026-98260: {reason}"),
+            });
+        }
+    }
     if cli.format == "conf" {
         for verdict in &pipeline_verdicts {
             eprintln!(
@@ -1250,7 +1279,15 @@ fn run(cli: &Cli) -> Result<i32> {
             Vec::new()
         } else {
             let order = pipeline::default_order(&pipeline_verdicts);
-            if order.is_empty() {
+            if order.is_empty()
+                && pipeline_verdicts
+                    .iter()
+                    .any(|entry| entry.pipeline == "timer" && entry.verdict == "feasible")
+            {
+                /* The native chains are cut and the timer is open: the
+                 * facts-only document selects it. */
+                vec!["timer".to_string()]
+            } else if order.is_empty() {
                 eprintln!(
                     "error: no feasible pipeline on this kernel; the profile cannot \
                      select one"
