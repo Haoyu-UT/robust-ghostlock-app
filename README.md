@@ -1,19 +1,34 @@
-# Sesame — broad kernel support, measured success
+# Sesame — broad kernel support, with a measured success rate
 
 > 中文: [README_ZH.md](README_ZH.md)
 
 Temporary root for Android kernels that have not yet patched CVE-2026-43499. **Samsung phones must
-also be unpatched for CVE-2026-43284.**
+also be unpatched for CVE-2026-43284.** The app was released as GhostLock through r11; the exploit
+and route names are unchanged.
 
-The app was released as GhostLock through r11; the exploit and route names are unchanged.
+Sesame runs on **two routes** — GhostLock (CVE-2026-43499) and the timer (CVE-2026-98260) — and does
+two things well. It covers a wide range of kernels, because it derives a profile from your own kernel
+image instead of a hand-maintained build list. And its success rate is measured on real devices, per
+route, not estimated.
 
-This repository is a fork of [YuKongA/ghostlock-app](https://github.com/YuKongA/ghostlock-app).
-**This branch rebuilds the parts of the pipeline that decide whether a generated profile is
-accurate and whether a run completes.**
+## Why Sesame
 
-## Supported routes and carriers
+- **Two routes, not one.** GhostLock covers kernels whose futex priority-inheritance bug is still
+  unpatched. The timer covers kernels where GhostLock has been patched but CVE-2026-98260 is open.
+- **Broad kernel coverage.** A profile generator reads the kernel image, so an unlisted kernel can
+  still generate its own profile. Five kernel families, several syscall carriers, and profiles for
+  kernels where the default route does not fit.
+- **Measured reliability.** Completion rates are measured on real devices, one fresh boot per run,
+  and reported per route.
+- **Vendor hardening handled.** OPPO/OnePlus SecureGuard and MediaTek MKP are neutralised where they
+  are present (see [Vendor security workaround](#vendor-security-workaround)).
 
-This fork supports the following route and carrier combinations.
+## Routes
+
+### GhostLock (CVE-2026-43499)
+
+The native route family: a syscall carrier places the waiter stamp, and the GhostLock step turns it
+into the root transition.
 
 | Route | Carrier | Page model | Notes |
 |---|---|---|---|
@@ -24,21 +39,47 @@ This fork supports the following route and carrier combinations.
 | `select_stack` | 32-bit compat | page-free | added by this fork |
 | `multicast_waiter` | 32-bit compat | page-free | added by this fork |
 
-## Design principles
+**DirtyFrag (CVE-2026-43284) is a post-W1 pipeline inside GhostLock, not a third route.** It depends
+on a GhostLock route to deliver W1, then roots through the page cache (an init / libc++ hook). Where
+it is available the pipeline order prefers it as a different post-W1 step; on KDP devices (Samsung)
+it is the only viable one, because the forged credential is refused at the next LSM hook.
 
-1. Support comes from a profile generator that reads the kernel image, not from a hand-maintained
-   list of builds.
-2. Built-in profiles do not define the support boundary. A kernel that is not listed can generate
-   its own profile, and an upstream profile the maintainer has not personally tested is not removed
-   for that reason.
-3. A correct profile runs at the full success rate its route is capable of.
+### Timer (CVE-2026-98260)
 
-## Profile generation accuracy
+A separate engine: a standalone timer tool, delivered over Shizuku. It is used when the GhostLock
+route is patched (for example the diting `5.10.246` and myron OS4 `6.12.69` kernels) and is offered
+as an alternative on most profiles that carry a timer block.
 
-Tested against 40+ kernels: every one produces an accurate profile, identical to the results seen on
-the real device or in the emulator. The full list is in [`docs/DESIGN.md`](docs/DESIGN.md).
+## Kernel coverage
 
-## Root success rate
+Support is organized by **kernel family**, not by phone model or by a list of individual builds:
+
+**5.10 · 5.15 · 6.1 · 6.6 · 6.12**
+
+If your kernel is in one of those families and is not patched for CVE-2026-43499, the app can
+generate a profile from your own image and run it.
+
+- **The generator is the coverage.** Tested against 40+ kernels; every one produces an accurate
+  profile, identical to the result on the real device or in the emulator (see
+  [`docs/DESIGN.md`](docs/DESIGN.md)).
+- **77 built-in profiles.** The bundled profiles are the ones that passed independent verification;
+  the exact list is in
+  [`docs/kernel_profiles/BUNDLED_PROFILES.md`](docs/kernel_profiles/BUNDLED_PROFILES.md).
+- **An unlisted kernel is still covered.** Generate a profile from your own image. The built-in list
+  does not define the support boundary, and an upstream profile the maintainer has not personally
+  tested is not removed for that reason.
+- **A patched native route is not the end.** Those kernels fall back to the timer route where
+  CVE-2026-98260 is open.
+- 5.4 kernels appear only as bundled module-chain (DirtyFrag) examples; they are not a supported
+  generator family.
+
+Kernels outside these families have no derivation template and are currently out of scope.
+
+## Measured success rate
+
+One fresh boot per run; a correct profile runs at the full rate its route is capable of.
+
+### GhostLock (CVE-2026-43499)
 
 **Fully page-free**
 
@@ -62,7 +103,13 @@ the real device or in the emulator. The full list is in [`docs/DESIGN.md`](docs/
 
 *All numbers are from the r11 release-candidate build (2026-11-14 series, versionCode 745).*
 
-**Timer route (`KernelSnitch`, CVE-2026-98260)** — the standalone timer tool, delivered over Shizuku
+**DirtyFrag on KDP devices.** On the Samsung Galaxy A16 5G the GhostLock credential path is refused
+(KDP), so the profile runs DirtyFrag after the same W1. The run is device-verified; its rate is not
+part of the tables above.
+
+### Timer (CVE-2026-98260)
+
+The standalone timer tool (`KernelSnitch`), delivered over Shizuku.
 
 | Phone | Kernel | Trigger | Completed | Typical chain | Plant `go`→zombie | Measured |
 |---|---|---|---|---|---|---|
@@ -73,6 +120,25 @@ the real device or in the emulator. The full list is in [`docs/DESIGN.md`](docs/
 *Timer numbers: the standalone tool at `4a6123aa` (2,000-VMA locker range), one fresh boot per
 run, the diting with the CPU-active hold; plant time is the tool's `go`→zombie line. The
 50,000-VMA range read 10/10 / 10/10 / 7/10 on the same rigs with the plant at 0.15–10 s.*
+
+## Vendor security workaround
+
+Some OEM kernels add protection around the exploit's final steps. Sesame handles the two that are
+measured on our devices:
+
+- **OPPO / OnePlus SecureGuard** (`oplus_secure_guard`). The vendor module checks task credentials
+  on every syscall and kills a process whose credentials drop. Before the handoff writes, Sesame
+  loads a per-KMI `sgpatch` module that neutralises the guard's credential check; the handoff keeps
+  the root transition out of the guarded victim by running it in a forked worker. The patch module
+  is chosen by KMI and loaded only on a matching kernel.
+- **MediaTek MKP** (`mkp`). MKP makes kernel and module text read-only below EL1, so an in-place
+  text patch faults. Sesame finds the protection handle that covers the target page through MKP's
+  own interface, destroys it with the kernel's own `DESTROY_HANDLE` operation, and only then writes;
+  it fails closed if the destroy does not succeed. Validated on the POCO X6 Pro (6.1.138) and
+  confirmed on the Realme Neo7 (6.1.134).
+
+Both are vendor-specific and only act where the vendor module is present. If a kernel has patched
+the GhostLock route outright, Sesame does not patch text at all and uses the timer route instead.
 
 ## Prerequisites
 
@@ -89,20 +155,6 @@ run, the diting with the CPU-active hold; plant time is the tool's `go`→zombie
   ReSukiSU), KowSU, or SukiSU Ultra. Each manager gained temporary-root support in a different
   version; use the newest one you can. **Samsung phones must use
   [this manager](https://github.com/diabl0w/KernelSU).**
-
-## Device support
-
-Support is organized by **kernel family**, not by phone model or by a list of individual builds:
-
-**5.10 · 5.15 · 6.1 · 6.6 · 6.12**
-
-If your kernel belongs to one of those families and is not patched for CVE-2026-43499, the app can
-generate a profile from your own image and try to run it. The built-in profiles are only the ones
-that have passed independent verification; for a kernel that is not built in, you can generate a
-profile yourself. The exact bundled list is in
-[`docs/kernel_profiles/BUNDLED_PROFILES.md`](docs/kernel_profiles/BUNDLED_PROFILES.md).
-
-Kernels outside these families have no derivation template and are currently out of scope.
 
 ## Quick start
 

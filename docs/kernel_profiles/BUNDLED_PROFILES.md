@@ -2,12 +2,14 @@
 
 > 中文版本：[BUNDLED_PROFILES_ZH.md](BUNDLED_PROFILES_ZH.md)
 
-The APK ships **68 kernel profiles** plus four family templates. A profile is matched by the exact
+The APK ships **77 kernel profiles** plus four family templates. A profile is matched by the exact
 `uname -r` and nothing else; a kernel that is not on this list can still generate its own profile
 (see the README's *Generating a profile*). The authoritative list is
 `app/src/main/assets/kernel_profiles/index.conf`; this page is its readable form.
 
-Current mix: 59 page-free, 2 half-page, 7 page-based.
+Of the 77, 71 run a native route (62 page-free, 2 half-page, 7 page-based); 4 are timer-only
+(CVE-2026-98260) and 2 are module-only (DirtyFrag). The native table is below; the timer-only and
+module-only profiles follow in their own section.
 
 - **Route** — what the bundled profile runs; `(compat)` means the AArch32 helper carries it.
 - **Page-free** — *page-free*: the lock and the W1 value both come from anchor areas; *half*: the
@@ -81,11 +83,27 @@ Current mix: 59 page-free, 2 half-page, 7 page-based.
 | `6.12.23-android16-5-g16e473de48a3-abogki462654244-4k` | select_stack | page-free | QEMU (9/10) | REDMI K90 Pro Max |
 | `6.12.23-android16-5-g316453da9a9e-abogki441133159-4k` | select_stack | page-free | QEMU | REDMI K90 Pro Max / POCO F8 Ultra |
 | `6.12.23-android16-5-g5a0e85dd9db0-ab14499855-4k` | select_stack | page-free | device + QEMU | REDMI K90 Pro Max / POCO F8 Ultra |
+| `6.12.23-android16-5-ga5f232d1ead0-ab14083253-4k` | select_stack | page-free | QEMU (9/10) | REDMI K90 Pro Max / POCO F8 Ultra — OS3.0.1/2 TW, OS3.0.8/9 MI |
+| `6.12.23-android16-5-g188c695beb6d-ab14367805-4k` | select_stack | page-free | QEMU (9/10) | REDMI K90 Pro Max / POCO F8 Ultra — OS3.0.4 EU |
+| `6.12.23-android16-5-g6928909e3148-abogki444322847-4k` | select_stack | page-free | QEMU (9/10) | REDMI K90 Pro Max / POCO F8 Ultra — OS3.0.11–20 CN |
 | `6.12.23-android16-5-abA165MUBS6CYL1-4k` | select_stack; pipeline DirtyFrag | page-free | device (DirtyFrag) | Samsung Galaxy A16 5G (SM-A165M) |
 | `6.12.23-android16-5-g75e9b1c7ae7c-abogki463945075-4k` | select_stack | page-free | QEMU | Xiaomi 17 / 17 Pro / 17 Pro Max / 17 Ultra |
 | `6.12.23-android16-5-gf1bdb13583da-ab13761046-4k` | select_stack | page-free | QEMU | Red Magic 11 Pro, Tablet 5 Pro |
 | `6.12.30-android16-5-g6e872b4863d6-ab13847919-4k` | select_stack | page-free | QEMU (9/10) | REDMI Note 15 4G, POCO M6 Pro 4G, Redmi Note 14 4G — HyperOS 3 |
 | `6.12.38-android16-5-g3c4da6410bcb-ab13872285-4k` | select_stack | page-free | QEMU (9/10) | Xiaomi 13T |
+
+## Timer-only and module-only profiles
+
+These carry no native GhostLock route; the app runs their engine instead.
+
+| Kernel (`uname -r`) | Engine | Verified | Devices |
+|---|---|---|---|
+| `5.10.246-android12-9-00021-gc9ff65e4f0d7-ab15866348` | timer (CVE-2026-98260) | device (timer gate) | Redmi K50 Ultra — Global `OS3.0.7.0` |
+| `5.15.194-android13-8-00038-g853eb7b6b965-ab15936612` | timer (CVE-2026-98260) | QEMU | Honor 400 (DNY-NX9) |
+| `6.6.127-android15-8-g3b723d0e8507-abogki558077879-4k` | timer (CVE-2026-98260) | QEMU | iQOO Z10 Turbo+ (PD2507) |
+| `6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k` | timer (CVE-2026-98260) | QEMU | REDMI K90 Pro Max / POCO F8 Ultra — OS4 `OS4.0.4`–`OS4.0.6` |
+| `5.4.233-qgki-gbb70cde46897` | DirtyFrag module chain | candidate | Mi 11 Pro |
+| `5.4.274-qgki-g76ac0b265f44` | DirtyFrag module chain | candidate | Mi 11 |
 
 Notes:
 
