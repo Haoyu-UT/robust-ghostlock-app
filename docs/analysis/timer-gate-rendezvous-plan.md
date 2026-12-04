@@ -4,7 +4,9 @@
 all three stores landed on the first attempt and the KSU handoff completed in 1 s
 (`external/port/timer-gate-rendezvous-2026-12-04/`). QEMU on the HONOR 5.15.194 Image shows the
 intended post-`de_thread` class; TCG makes the `fake_uid` stage flaky. The gate remains behind
-`TIMER_GATE=1`; defaulting it needs the 6.1/6.6 regressions and the 5.15 device gate.** L-level
+`TIMER_GATE=1`; defaulting it needs the 5.15 device gate.** The crasher head
+start is now an atomic handshake (`g_crashing`), with only a small preemption
+margin left; see the session README's handshake section. L-level
 (the core_state trigger of the timer attack path).
 
 ## 1. Problem

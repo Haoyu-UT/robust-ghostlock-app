@@ -202,6 +202,10 @@ static volatile int g_dump_kill_seen = -1, g_dump_kill_pid;
 static int g_gate_env;
 static _Atomic int g_gate_go, g_gate_in, g_gate_hold_us, g_crasher_pid;
 static _Atomic int g_sentinel_pid;
+/* g_crashing is the crasher's userspace handshake: set after it is
+ * scheduled (post g_crash_now) and immediately before the fault.  The exec
+ * waits for it instead of guessing a head-start duration. */
+static _Atomic int g_crashing;
 struct plant_ids { int tid, crasher, sentinel; };
 /* TIMER_SPRAY_IDLE=1: the spray threads sleep instead of sched_yield in the
  * pre-burst wait, keeping the victim CPU free through the trigger. */
@@ -264,9 +268,14 @@ static int g_gate_cpu = -1, g_crash_cpu = -1;
 /* The gate holds the mmap write lock with a dedicated fragmented range,
  * larger than the lockers' one, so the hold covers de_thread reliably. */
 static unsigned g_gate_vmas = 8000;
-/* CPU-only delay between the crasher's release and execve: gives the
- * coredump time to queue its write-lock request ahead of the exec's read. */
-static unsigned long g_gate_spin = 200000;
+/* CPU-only preemption margin after the crasher's g_crashing flag: covers the
+ * crasher being preempted between the store and its fault.  The event itself
+ * is the flag, not a duration. */
+static unsigned long g_gate_spin = 50000;
+/* The bound on the exec's wait for g_crashing: a starved crasher must not
+ * hang the plant (the plant then degrades to the old unbounded-order case and
+ * is retried). */
+static unsigned long g_crash_wait = 50000000;
 static void *g_gate_base;
 static size_t g_gate_len;
 static int g_victim_pref = -1;
@@ -1490,6 +1499,10 @@ static int crasher_fn(void *x)
      * cost of the landing (R3b.10). */
     if (getenv("TIMER_CRASH_LOG"))
         logf("[+] crasher: armed, crashing for the core_state window\n");
+    /* Userspace handshake (no syscall): the exec waits for this before its
+     * execve, so the crasher's coredump is already on its way to the write
+     * lock when the exec's read request is made. */
+    atomic_store(&g_crashing, 1);
     *(volatile int *)0 = 1;
     return 0;
 }
@@ -1584,11 +1597,20 @@ static void *exec_thread(void *x)
          * crasher's state (that poll was open/read/close + logf in the
          * window and is gone). */
         atomic_store(&g_crash_now, 1);
-        /* CPU only (the window rule): let the crasher reach coredump_wait and
-         * queue its write request ahead of this thread's read request. */
         if (g_gate_env)
-            for (volatile unsigned long i = 0; i < g_gate_spin; i++)
+        {
+            /* Event-ordered head start: wait for the crasher to publish that
+             * it is scheduled and about to fault.  The wait is a userspace
+             * load loop (no syscall, the window rule); the bound keeps a
+             * starved crasher from hanging the plant.  The short spin after
+             * the flag covers the crasher's store-to-fault preemption. */
+            volatile unsigned long i = 0;
+
+            while (!atomic_load(&g_crashing) && i < g_crash_wait)
+                i++;
+            for (i = 0; i < g_gate_spin; i++)
                 __asm__ volatile("" ::: "memory");
+        }
     }
     if (g_arm_w >= 0)
     {
@@ -2256,6 +2278,8 @@ static void run_plant(unsigned long long target, int tag, int mode,
             g_gate_env = atoi(e);
         if ((e = getenv("TIMER_GATE_SPIN")))
             g_gate_spin = strtoul(e, NULL, 10);
+        if ((e = getenv("TIMER_GATE_WAIT")))
+            g_crash_wait = strtoul(e, NULL, 10);
         /* The 5.10 (core_state) scheduling default, 2026-11-21: quiet victim
          * + no dump.  The killable path keeps its own (sched_yield) schedule
          * so the 6.1/6.6 behaviour is unchanged.  Env overrides both ways. */
