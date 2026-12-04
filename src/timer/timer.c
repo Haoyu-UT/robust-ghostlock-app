@@ -2274,8 +2274,13 @@ static void run_plant(unsigned long long target, int tag, int mode,
             g_spray_early = atoi(e);
         if ((e = getenv("TIMER_LOG_ON_VICTIM")))
             g_log_on_victim = atoi(e);
+        /* The mmap-lock gate is the default for the core_state trigger; the
+         * env is only an opt-out (TIMER_GATE=0, A/B and diagnostics).  It has
+         * no effect on the killable trigger, whose choreography never spawns
+         * the gate. */
+        g_gate_env = (TRIGGER == TRIGGER_CORE_STATE);
         if ((e = getenv("TIMER_GATE")))
-            g_gate_env = atoi(e);
+            g_gate_env = (TRIGGER == TRIGGER_CORE_STATE) && atoi(e) != 0;
         if ((e = getenv("TIMER_GATE_SPIN")))
             g_gate_spin = strtoul(e, NULL, 10);
         if ((e = getenv("TIMER_GATE_WAIT")))
